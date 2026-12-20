@@ -1,0 +1,68 @@
+name: site-studio
+version: 1.0.0
+kind: general
+description: Site Studio - live website preview with a design agent beside it, plus checks, publishing and Google tools (Hermes Desktop page)
+author: sneakyhipp0
+license: MIT
+homepage: https://github.com/sneakyhipp0/hermes-site-studio
+tags: [website, design, nextjs, desktop, seo]
+requires_hermes: ">=1.0.3"
+config_schema:
+  claude_model:
+    type: str
+    default: ""
+    label: Claude Code model
+    description: The model Claude Code uses as the lead designer (an alias like opus or a full model id). Empty uses opus.
+  codex_model:
+    type: str
+    default: ""
+    label: Codex model
+    description: The model Codex uses for second opinions and reviews. Empty uses Codex's own default.
+  local_model_url:
+    type: str
+    default: ""
+    label: Local model address (optional)
+    description: >-
+      Base URL of an OpenAI-compatible model server for the third agent (bulk fixes, through OpenCode), e.g.
+      http://192.168.1.20:8000/v1. Empty: the local agent is off.
+  local_model_name:
+    type: str
+    default: ""
+    label: Local model name
+    description: The model name that server expects, e.g. qwen3-coder.
+  local_model_label:
+    type: str
+    default: ""
+    label: Local model's display name
+    description: What Site Studio calls the local agent, e.g. "Home Qwen". Empty shows "Local model".
+  subscription_only:
+    type: bool
+    default: false
+    label: Agents use subscription logins only
+    description: >-
+      On: provider API keys (ANTHROPIC_*, OPENAI_*, CODEX_API_KEY) are removed from the agents' environment, so
+      Claude Code and Codex can only use your subscription logins and never run up API charges.
+  browser:
+    type: str
+    default: msedge
+    label: Browser for previews, checks and screenshots
+    description: >-
+      A Playwright browser channel: msedge (Microsoft Edge, on every Windows PC), chrome, or chromium (Playwright's
+      own browser; install it once with `npx playwright install chromium` in the plugin's tools folder).
+  sites_folder:
+    type: str
+    default: ""
+    label: Folder for new sites
+    description: Where New site creates each site (in <folder>/<site name>/site). Empty uses your Projects folder. Restart Hermes after changing it.
+  starter_folder:
+    type: str
+    default: ""
+    label: Site starter folder
+    description: >-
+      Where the site starter lives (New site, Remix and Rebuild use it). Empty uses site-studio/site-starter in the
+      Hermes home; the welcome screen downloads it there. Restart Hermes after changing it.
+  starter_repo:
+    type: str
+    default: ""
+    label: Site starter repository
+    description: The Git address "Get the site starter" downloads from. Empty uses github.com/sneakyhipp0/hermes-site-starter.

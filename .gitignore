@@ -1,0 +1,7 @@
+# Installed packages (run `npm install` in tools/)
+node_modules/
+__pycache__/
+*.pyc
+# Local backups and logs
+*.bak*
+*.log

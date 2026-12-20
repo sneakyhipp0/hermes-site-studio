@@ -1,0 +1,13 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {},
+  "permission": {
+    "edit": "allow",
+    "bash": {
+      "*": "deny",
+      "npm run typecheck": "allow",
+      "npm run build": "allow"
+    },
+    "webfetch": "deny"
+  }
+}
