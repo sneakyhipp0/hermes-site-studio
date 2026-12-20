@@ -59,11 +59,17 @@ Desktop → **Plugins** → Site Studio → Settings (or `hermes plugins config 
 
 ## Google setup (optional)
 
-Search Console and Business Profile use your own Google Cloud project, so everything stays under your account:
-the Business Profile panel walks you through it once (switch on the APIs, a sign-in screen, a Desktop client, then
-`tools\set-google-client.ps1`). Search Console uses a service account key stored with `tools\set-google-robot.ps1`.
-Keys and sign-ins are kept encrypted for your Windows account under `<Hermes home>\site-studio\secrets` and are
-never shown or logged.
+Business Profile, Search Console and the client-access email use **your own** Google Cloud project, so everything
+stays under your account, and **Hermes keeps the sign-in** (Site Studio never sees a token):
+
+1. Make a Google Cloud project, switch on the APIs Site Studio uses, and create a "Desktop app" OAuth client. The
+   Business Profile panel walks you through it, with a button for each API.
+2. Put the client's ID and secret in Desktop → Plugins → Site Studio → Settings (they are stored with your other
+   Hermes keys).
+3. Sign in once in a terminal: `hermes auth add site-studio:google` (Business Profile and Search Console). To let
+   Studio email a client asking for access to their profile, also `hermes auth add site-studio:gmail`.
+
+`hermes auth logout site-studio:google` removes the sign-in; uninstalling the plugin removes it too.
 
 ## Daily Site Health (optional)
 
@@ -76,6 +82,28 @@ agent can then be woken only when something changed). Site Health shows the job'
 A project of type `wp-remote` in `<Hermes home>\site-studio\projects.json` edits a WordPress site on your server
 over SSH: staging and live document roots, backups in `/root/site-studio-backups` before every publish, and an
 optional `"purgeFunction"` in its `live` settings (a PHP function that purges your CDN cache after publishing).
+
+## What Site Studio does on your PC and online
+
+So you know before installing:
+
+- **Programs it runs on your PC:** `node` and `npm` (the site's dev server, builds and Site Studio's own browser
+  tools), `git`, and, when you press their buttons, `gh` (GitHub), `vercel`, `ssh` (WordPress sites on your
+  server) and the agents' CLIs: Claude Code (file edits only: read, edit, write, search; no shell), Codex and
+  OpenCode. Agents work only inside the site's folder.
+- **Long-running processes:** a dev server and a small preview proxy per open site, on `127.0.0.1`; they stop when
+  you stop the preview or close Hermes.
+- **Network:** the sites you work on and their live addresses (checks read public pages one at a time and never
+  open `.php` addresses); Google (Business Profile, Search Console, Places, PageSpeed, Gmail when you press Send);
+  GitHub and Vercel (when you connect or publish); Cloudflare (when you move DNS); Resend (when you set up a
+  contact form); the reference websites you ask it to measure; your own model server if you set one up.
+- **Stored credentials:** none of its own. Your Google sign-in is held by Hermes (`hermes auth`); the Google client,
+  Places key and Cloudflare token are Hermes secrets set in Desktop → Plugins. GitHub, Vercel and the agents use
+  their own CLIs' logins, which Site Studio never reads.
+- **Files it writes:** inside each site's folder (edits you ask for, previews, `.studio` data) and in
+  `<Hermes home>\site-studio\` (project list, history, screenshots). Commits, publishing, going live, DNS changes,
+  posting replies on Google and sending email happen only when you press their button.
+- **No telemetry.** Nothing is sent anywhere except the calls above.
 
 ## Development
 

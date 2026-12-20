@@ -1985,9 +1985,9 @@ function DnsCloudflare({ ctx, pid, domain, dnsHost, disabled }) {
   const wchanges = [...(st.websiteChanges || [])].reverse()
   const access = !!(st.token && st.zone && st.recordsRead)
   const unsure = access && !st.live && st.where !== 'elsewhere'
-  const accessFix = !st.token ? 'Studio has no Cloudflare token yet. Run tools\\set-cloudflare-token.ps1 in a PowerShell window (it asks for the token without showing it), then click "Look again".'
+  const accessFix = !st.token ? 'Studio has no Cloudflare token yet. Add it in Desktop → Plugins → Site Studio → Settings (Cloudflare API token; it is kept with your other Hermes keysout showing it), then click "Look again".'
     : !st.zone ? `${domain} is not in your Cloudflare account, or Studio's token cannot see it. In Cloudflare, add it (Add a domain, free plan), then click "Look again".`
-    : 'Cloudflare would not show this domain\'s records: Studio\'s token needs DNS edit rights for it. In Cloudflare: My Profile → API Tokens → create one from the "Edit zone DNS" template, store it with tools\\set-cloudflare-token.ps1, then click "Look again".'
+    : 'Cloudflare would not show this domain\'s records: Studio\'s token needs DNS edit rights for it. In Cloudflare: My Profile → API Tokens → create one from the "Edit zone DNS" template, put it in Desktop → Plugins → Site Studio → Settings (Cloudflare API token), then click "Look again".'
   const website = jsxs(Fragment, { children: [
     jsx('span', { className: 'text-[11px] text-(--ui-text-secondary)', children: 'Sets the domain and www to the site on Vercel, the way Vercel recommends, with Cloudflare\'s proxy (the orange cloud) off. Email and other records are not touched. You see the change before it is made, and can undo it.' }),
     st.websiteOk == null ? dotted('warn', 'Studio could not check these against Vercel just now; the preview below checks again.', 'text-[11px]') : null,
@@ -2317,7 +2317,7 @@ function LaunchPanel({ ctx, pid, disabled, onClose, onQuestions, onRemix, onConn
 // with a dot; anything not green opens to what is wrong and how to fix it.
 const worst = fs => fs.some(f => f.level === 'bad') ? 'bad' : fs.some(f => f.level === 'warn') ? 'warn' : fs.length ? 'ok' : null
 // Search Console: what Google sees (searches that show the site, which pages are in Google, the
-// sitemap), read through the owner's robot account. Only reads; sending the sitemap is the owner's press.
+// sitemap), read through the owner's own Google sign-in (held by Hermes). Only reads; sending the sitemap is the owner's press.
 // A Google finding's direct link to the matching Search Console page (only ever opens search.google.com).
 const consoleLink = (f, ctx) => {
   const url = f?.link?.url
@@ -2391,8 +2391,8 @@ function SearchConsolePanel({ ctx, pid, disabled, onClose, onAsk }) {
   }
   const read = async () => { setStartedAt(Date.now() / 1000); const r = await act('read', '/gsc/refresh', {}, 300000); if (r && alive.current) { ++loadSeq.current; setD(r) } }  // newer than any refresh still in flight
   const addFile = async () => { const r = await act('file', '/gsc/verify-file', { name: fileName }); if (r && alive.current) { setD(r); setFileName('') } }
-  const robotStart = async () => { const r = await act('robot', '/gsc/robot-verify/start', {}); if (r && alive.current) { setD(r); setNote('The robot\'s file was added to the site (only on this PC so far). Publish it as step 2 says, then come back here and press Finish.') } }
-  const robotFinish = async () => { const r = await act('robot', '/gsc/robot-verify/finish', {}, 120000); if (r && alive.current) { setD(r); setNote('Google verified the robot as an owner of this site, and it is now in the robot\'s Search Console.') } }
+  const robotStart = async () => { const r = await act('robot', '/gsc/robot-verify/start', {}); if (r && alive.current) { setD(r); setNote('The verification file was added to the site (only on this PC so far). Publish it as step 2 says, then come back here and press Finish.') } }
+  const robotFinish = async () => { const r = await act('robot', '/gsc/robot-verify/finish', {}, 120000); if (r && alive.current) { setD(r); setNote('Google verified your account as an owner of this site, and it is now in your Search Console.') } }
   // stays busy until its refresh is in, so nothing else (e.g. Read from Google) can start in between
   const sendMap = async () => {
     setConfirmMap(false); setBusy('map'); setErr(''); setNote('')
@@ -2440,9 +2440,9 @@ function SearchConsolePanel({ ctx, pid, disabled, onClose, onAsk }) {
           jsx(GscSitemapActions, { ctx, pid, f, disabled: off, onBusy: b => { if (alive.current) setBusy(b ? 'map' : '') }, onDone: async n => { await load(); if (alive.current) setNote(n) }, onError: m => { if (alive.current) setErr(m) } }),
           f.ask && onAsk ? jsx('div', { children: jsx(Button, { size: 'sm', disabled: off, onClick: () => onAsk(f.ask), children: 'Ask the site editor…' }) }) : null,
           consoleLink(f, ctx)] }) : consoleLink(f, ctx)] })] }) }, k)
-  const robotEmail = d?.robot ? jsxs('div', { className: 'flex flex-wrap items-center gap-1.5 rounded-md p-2', style: soft, children: [
-    jsx('span', { className: 'break-all font-mono text-[11px]', children: d.robot }),
-    jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => copy(d.robot), children: 'Copy' })] }) : null
+  const signInCmd = jsxs('div', { className: 'flex flex-wrap items-center gap-1.5 rounded-md p-2', style: soft, children: [
+    jsx('code', { className: 'break-all text-[11px]', children: 'hermes auth add site-studio:google' }),
+    jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => copy('hermes auth add site-studio:google'), children: 'Copy' })] })
   const liveHost = (d?.live || '').replace(/^https:\/\/|\/$/g, '')
 
   return jsxs('div', { className: 'min-h-0 flex-1 overflow-y-auto px-3 pb-3', style: { flex: '1 1 0%', minHeight: 0, overflowY: 'auto' }, children: [
@@ -2454,17 +2454,12 @@ function SearchConsolePanel({ ctx, pid, disabled, onClose, onAsk }) {
     note ? jsx('p', { className: 'mt-2 text-xs text-(--ui-text-secondary)', role: 'status', children: note }) : null,
     !d && !err ? jsxs('p', { className: 'mt-2 flex items-center gap-2 text-xs', children: [jsx(GlyphSpinner, {}), 'Loading…'] }) : null,
 
-    // 1. no robot yet: how to make one
+    // 1. Google not connected yet (the same sign-in as the Business Profile panel)
     d && !d.connected ? jsxs('div', { className: 'mt-3 grid gap-2 rounded-lg p-3 text-xs', style: box, children: [
-      dotted('warn', 'Set up Studio\'s Search Console robot (once, about 10 minutes)', 'text-sm font-semibold'),
-      jsx('span', { className: 'text-(--ui-text-secondary)', children: 'The robot is a Google "service account": a login only Studio uses. It can see only the sites you add it to, and it never expires.' }),
+      dotted('warn', 'Connect Google (once, for all your sites)', 'text-sm font-semibold'),
+      jsx('span', { className: 'text-(--ui-text-secondary)', children: 'Studio reads Search Console as your own Google account; Hermes keeps the sign-in. If you have not set up Google for Studio yet, the Business Profile section shows how (a project, its client, and the APIs including Search Console and Site Verification).' }),
       steps([
-        jsxs('span', { children: ['Open ', link('https://console.cloud.google.com/projectcreate', 'Google Cloud → New project'), ', signed in with your Google account. Name it "Site Studio" and press Create.'] }),
-        jsxs('span', { children: ['With that project selected, open ', link('https://console.cloud.google.com/apis/library/searchconsole.googleapis.com', 'Google Search Console API'), ' and press Enable.'] }),
-        jsxs('span', { children: ['Open ', link('https://console.cloud.google.com/iam-admin/serviceaccounts/create', 'Create service account'), '. Name it "site-studio", press Create and continue, skip the optional steps, then Done.'] }),
-        'Click the new account → Keys tab → Add key → Create new key → JSON → Create. A .json file downloads: that is the robot\'s key. Do not send it to anyone (or paste it into chat).',
-        jsxs('span', { children: ['In a PowerShell window, run: ', jsx('code', { className: 'break-all', children: 'powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\\hermes\\plugins\\site-studio\\tools\\set-google-robot.ps1"' }),
-          '. It finds the key in Downloads, checks it with Google, keeps an encrypted copy and deletes the download. It also shows the robot\'s email.'] }),
+        jsxs('div', { className: 'grid gap-1', children: ['Run this once in a terminal (PowerShell or Command Prompt), sign in with the Google account that has your sites in Search Console, and tick every box:', signInCmd] }),
         'Come back here and press Check again.'
       ]),
       jsx('div', { children: jsx(Button, { size: 'sm', disabled: off, onClick: () => load(true), children: 'Check again' }) })] }) : null,
@@ -2474,13 +2469,12 @@ function SearchConsolePanel({ ctx, pid, disabled, onClose, onAsk }) {
 
     // 2. a robot, but it cannot see this site: give it access (and add the site to Search Console first if needed)
     d?.connected && d.hosts.length && !d.property && !d.problem ? jsxs('div', { className: 'mt-3 grid gap-2 rounded-lg p-3 text-xs', style: box, children: [
-      dotted('warn', `The robot cannot see ${liveHost || 'this site'} in Search Console yet`, 'text-sm font-semibold'),
+      dotted('warn', `Your Google account (${d.robot || 'signed in'}) cannot see ${liveHost || 'this site'} in Search Console yet`, 'text-sm font-semibold'),
       d.unverified?.length ? jsx('span', { children: `Search Console lists ${d.unverified.join(', ')}, but it is not verified yet: finish verifying it there (or follow "Not in Search Console yet" below).` }) : null,
       jsx('span', { className: 'font-medium', children: 'Already in your Search Console' }),
       steps([
         jsxs('span', { children: ['Open ', link('https://search.google.com/search-console', 'Search Console'), ' and pick this site (top left).'] }),
-        'Settings → Users and permissions → Add user.',
-        jsxs('div', { className: 'grid gap-1', children: ['Paste the robot\'s email, choose Permission: Full, press Add:', robotEmail] }),
+        `If it is there under another Google account: Settings → Users and permissions → Add user → ${d.robot || 'the account Studio signed in with'}, Permission: Full, Add.`,
         'Press Check again below.'
       ]),
       jsx('span', { className: 'pt-1 font-medium', children: 'Not in Search Console yet' }),
@@ -2496,13 +2490,13 @@ function SearchConsolePanel({ ctx, pid, disabled, onClose, onAsk }) {
             d.verifyFile ? dotted('ok', `${d.verifyFile.name} was added to the site (${new Date(d.verifyFile.at * 1000).toLocaleDateString()}). It is only on this PC until you publish.`) : null] }),
           PUBLISH_HOW,
           'Back in Search Console, press Verify. Leave the file on the site: Google checks it again from time to time.'] : []),
-        'Then add the robot to the site, as in "Already in your Search Console" above.'
+        'Then press Check again below.'
       ]),
       d.canAddFile ? jsxs('div', { className: 'grid gap-1.5 pt-1', children: [
-        jsx('span', { className: 'font-medium', children: 'Or let the robot verify itself (when "Add user" says "User not found")' }), 
-        jsx('span', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Google checks a file of the robot\'s own on the live site, and the robot becomes an owner of this address (more than "Full": owners can also add or remove users). Keep the file on the site afterwards.' }),
+        jsx('span', { className: 'font-medium', children: 'Or let Studio verify the site for your account' }), 
+        jsx('span', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Google checks a file of your account\'s own on the live site, and your account becomes an owner of this address in Search Console. Keep the file on the site afterwards.' }),
         steps([
-          jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [jsx(Button, { size: 'sm', disabled: off, onClick: robotStart, children: busy === 'robot' && !d.robotVerify ? 'Adding…' : 'Add the robot\'s file' }), d.robotVerify ? jsx('span', { className: 'text-[11px]', children: `${d.robotVerify.name} for ${d.robotVerify.site}` }) : null] }),
+          jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [jsx(Button, { size: 'sm', disabled: off, onClick: robotStart, children: busy === 'robot' && !d.robotVerify ? 'Adding…' : 'Add the verification file' }), d.robotVerify ? jsx('span', { className: 'text-[11px]', children: `${d.robotVerify.name} for ${d.robotVerify.site}` }) : null] }),
           PUBLISH_HOW,
           jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [jsx(Button, { size: 'sm', disabled: off || !d.robotVerify, onClick: robotFinish, children: busy === 'robot' && d.robotVerify ? 'Checking with Google…' : 'Finish' }), d.robotVerify?.done ? dotted('ok', 'Verified') : null] })
         ])] }) : null,
@@ -2513,7 +2507,7 @@ function SearchConsolePanel({ ctx, pid, disabled, onClose, onAsk }) {
       jsxs('div', { className: 'grid gap-1.5 rounded-lg p-3', style: box, children: [
         dotted(last ? (last.findings.some(f => f.level === 'bad') ? 'bad' : last.findings.some(f => f.level === 'warn') ? 'warn' : 'ok') : null,
           last ? `Google, ${last.start} to ${last.end}` : 'Not read yet', 'text-sm font-semibold'),
-        jsx('span', { className: 'pl-3.5 text-[11px] text-(--ui-text-tertiary)', children: `${d.property.replace(/^sc-domain:/, 'Domain: ')}${d.permission === 'siteRestrictedUser' ? ' (robot has Restricted permission: it can read, but not send the sitemap)' : ''}${last ? ` · read ${new Date(last.at * 1000).toLocaleString()}` : ''}` }),
+        jsx('span', { className: 'pl-3.5 text-[11px] text-(--ui-text-tertiary)', children: `${d.property.replace(/^sc-domain:/, 'Domain: ')}${d.permission === 'siteRestrictedUser' ? ' (your account has Restricted permission: it can read, but not send the sitemap)' : ''}${last ? ` · read ${new Date(last.at * 1000).toLocaleString()}` : ''}` }),
         jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
           jsx(Button, { size: 'sm', disabled: off || d.busy, onClick: read, children: busy === 'read' ? jsxs('span', { className: 'flex items-center gap-1.5', children: [jsx(GlyphSpinner, {}), `Reading… ${elapsed || ''}`] }) : last ? 'Read again' : 'Read from Google' }),
           jsx('span', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'About a minute. Google\'s numbers run 3 days behind.' })] })] }),
@@ -2596,7 +2590,10 @@ function BusinessProfilePanel({ ctx, pid, agent, disabled, onClose, onAsk }) {
   // the connection's status only: an unsaved form (a Maps fill, typed corrections) stays as it is
   const recheck = async () => {
     setBusy('recheck'); setErr('')
-    try { const r = await ctx.rest(`/gbp?project=${encodeURIComponent(pid)}`, { timeoutMs: 30000 }); if (alive.current) setD(r) }
+    try {
+      await ctx.rest('/gbp/google?fresh=1', { timeoutMs: 60000 })     // check the sign-in now, not from the minute's cache
+      const r = await ctx.rest(`/gbp?project=${encodeURIComponent(pid)}`, { timeoutMs: 30000 }); if (alive.current) setD(r)
+    }
     catch (e) { if (alive.current) setErr(errText(e)) } finally { if (alive.current) setBusy('') }
   }
   useEffect(() => { setD(null); setF(null); setNote(''); setMatches(null); setQ(''); setFound(null); setSecErr({}); setReply(null); setUnsure(''); setPicked([]); setShown(10); setInv(null); setMail(null); load() }, [pid])
@@ -2638,26 +2635,15 @@ function BusinessProfilePanel({ ctx, pid, agent, disabled, onClose, onAsk }) {
   const useBiz = async (id, account) => pulled(await ask('use', '/gbp/google/use', { id, account }))
   const refresh = async () => pulled(await ask('pull', '/gbp/google/refresh', {}))
   const another = async () => { const r = await ask('unlink', '/gbp/google/unlink', {}); if (r && alive.current) { setD(r); await listBiz() } }
-  const connect = async (extra = {}) => {
-    const r = await ask('connect', '/gbp/google/connect', extra)
-    if (!r || !alive.current) return
-    setD(o => ({ ...o, google: r.google }))
-    ctx.os.openExternal(r.url)
+  // Hermes holds the Google sign-in: Studio shows the one-time terminal command, then checks again
+  const copyText = t => { try { navigator.clipboard.writeText(t); setNote('Copied. Paste it into a terminal (PowerShell or Command Prompt) and press Enter.') } catch { setNote('Select the command and copy it.') } }
+  const cmdBox = c => jsxs('div', { className: 'flex flex-wrap items-center gap-1.5 rounded-md p-1.5', style: box, children: [
+    jsx('code', { className: 'break-all text-[11px]', children: c }),
+    jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => copyText(c), children: 'Copy' })] })
+  const disconnect = async () => {
+    const r = await ask('disconnect', '/gbp/google/disconnect', {})
+    if (r && alive.current) { setD(o => ({ ...o, google: r.google })); setMatches(null); setNote(`To remove Studio's Google sign-in, run in a terminal: ${r.command}`) }
   }
-  const disconnect = async () => { const r = await ask('disconnect', '/gbp/google/disconnect', {}); if (r && alive.current) { setD(o => ({ ...o, google: r })); setMatches(null) } }
-  useEffect(() => {  // while Google's page is open in the browser: wait for the answer
-    if (!d?.google?.signingIn) return undefined
-    const t = setInterval(async () => {
-      try {
-        const g = await ctx.rest('/gbp/google', { timeoutMs: 15000 })
-        if (!alive.current || g.signingIn) return
-        setD(o => ({ ...o, google: g }))
-        if (g.signInError) setErr(g.signInError)
-        else if (g.connected && !d?.linked) listBiz()
-      } catch { /* next time */ }
-    }, 2000)
-    return () => clearInterval(t)
-  }, [d?.google?.signingIn, pid])
   // the fallback: Google's public Maps listing (for a client who keeps control of the profile). It fills the
   // form below; the owner checks it and presses Save
   const fill = async id => {
@@ -2788,10 +2774,12 @@ function BusinessProfilePanel({ ctx, pid, agent, disabled, onClose, onAsk }) {
         jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
           g.mail
             ? jsx(Button, { size: 'sm', disabled: off || !mailOk(mail), onClick: sendAsk, children: spin('send', 'Sending…', `Send from ${me}`) })
-            : jsx(Button, { size: 'sm', disabled: off, onClick: () => connect({ mail: true }),
-              children: g.signingIn ? jsxs('span', { className: 'flex items-center gap-1.5', children: [jsx(GlyphSpinner, {}), 'Waiting for Google… (press to open again)'] }) : spin('connect', 'Opening…', 'Allow Studio to send email ↗') }),
+            : jsx(Button, { size: 'sm', disabled: off, onClick: recheck, children: spin('recheck', 'Checking…', 'I signed in: check again') }),
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: busy === 'send', onClick: () => setMail(null), children: 'Cancel' })] }),
-        !g.mail ? jsx('span', { className: 'text-[11px] text-(--ui-text-tertiary)', children: `Once only: Google asks you to let Studio send email as ${me}. Sign in as ${me} and tick the box. Studio sends only when you press Send.` }) : null] }) : null,
+        !g.mail ? jsxs('div', { className: 'grid gap-1 text-[11px] text-(--ui-text-tertiary)', children: [
+          `Once only: let Studio send email as ${me}. Run this in a terminal, sign in as ${me} and tick the box (Studio sends only when you press Send):`,
+          cmdBox(g.mailCommand || 'hermes auth add site-studio:gmail'),
+          g.mailError ? jsx('span', { className: 'text-destructive', children: g.mailError }) : null] }) : null] }) : null,
       secError('access'), switchOn('access', 'gmail.googleapis.com', 'Gmail API')] })
   }
   // ---- reviews and profile numbers (a linked profile only)
@@ -2927,30 +2915,34 @@ function BusinessProfilePanel({ ctx, pid, agent, disabled, onClose, onAsk }) {
           jsxs('span', { className: 'grid', children: [jsx('span', { className: 'font-medium', children: m.name }), m.address ? jsx('span', { className: 'text-[11px] text-(--ui-text-tertiary)', children: m.address }) : null] }),
           jsx(Button, { size: 'sm', disabled: off, onClick: () => fill(m.id), children: 'Fill in from this' })] }, m.id))] }) : null,
       jsx('span', { className: 'text-[11px] text-(--ui-text-tertiary)', children: `Uses Google's public listing, so a hidden address is not included. ${d.placesLeft ?? 0} of Studio's 20 lookups left today.` })] })
-      : jsx('span', { className: 'text-(--ui-text-secondary)', children: 'Not set up on this PC: run tools\\set-places-key.ps1 once (in a PowerShell window) with the Places key from Google Cloud. Or type the details in by hand below.' })] })
+      : jsx('span', { className: 'text-(--ui-text-secondary)', children: 'Not set up: add a Google Places API key in Desktop → Plugins → Site Studio → Settings. Or type the details in by hand below.' })] })
   const connectBox = () => {
     const g = d.google || {}
     return jsxs('div', { className: 'grid gap-1.5 rounded-md p-2', style: soft, children: [
-      jsx('span', { className: 'font-medium', children: g.expired ? 'Google\'s permission for Studio has ended' : 'Read the profile straight from Google' }),
-      jsx('span', { className: 'text-(--ui-text-secondary)', children: g.signingIn
-        ? 'Google\'s page is open in your browser. Sign in with the account that manages the profile, tick the box, and press Continue. This panel updates by itself.'
-        : 'Press Connect Google and sign in with the account that manages the Business Profile. You only do this once for all your sites.' }),
-      jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
-        jsx(Button, { size: 'sm', disabled: off, onClick: () => connect(), children: g.signingIn ? jsxs('span', { className: 'flex items-center gap-1.5', children: [jsx(GlyphSpinner, {}), 'Waiting for Google… (press to open again)'] }) : spin('connect', 'Opening…', 'Connect Google ↗') })] }),
+      jsx('span', { className: 'font-medium', children: 'Read the profile straight from Google' }),
+      jsx('span', { className: 'text-(--ui-text-secondary)', children: 'Hermes keeps the Google sign-in for Studio. Run this once in a terminal (PowerShell or Command Prompt), sign in with the account that manages the Business Profile and tick every box. It covers all your sites, and Search Console too.' }),
+      cmdBox(g.command || 'hermes auth add site-studio:google'),
+      g.signInError ? jsx('span', { className: 'text-destructive', children: g.signInError }) : null,
+      jsx('div', { children: jsx(Button, { size: 'sm', disabled: off, onClick: recheck, children: spin('recheck', 'Checking…', 'I signed in: check again') }) }),
       jsx('span', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'If Google warns the app is not verified: press Advanced, then Go to Site Studio. It is your own project.' })] })
   }
   const setupBox = () =>
     jsxs('details', { className: 'rounded-md p-2', style: soft, open: !pr, children: [
-      jsx('summary', { className: 'cursor-pointer font-medium', children: 'Set up the Google sign-in (once, about 5 minutes)' }),
+      jsx('summary', { className: 'cursor-pointer font-medium', children: 'Set up Google for Studio (once, about 10 minutes)' }),
       jsx('div', { className: 'grid gap-1.5 pt-1', children: steps([
-        jsxs('span', { className: 'grid gap-1', children: ['Signed in to Google Cloud as the owner of the Site Studio project, switch on these two (press Enable on each):',
+        jsxs('span', { children: ['Signed in to Google, make a project for Studio: ', ext(`${GCP}/projectcreate`, 'New project'), ' (name it "Site Studio"). Put its project ID in Desktop → Plugins → Site Studio → Settings, so these buttons open it.'] }),
+        jsxs('span', { className: 'grid gap-1', children: ['In that project, switch on these (press Enable on each; Gmail is only needed to email clients from Studio):',
           jsxs('span', { className: 'flex flex-wrap gap-1', children: [ext(`${GCP}/apis/library/mybusinessaccountmanagement.googleapis.com${PRJ}`, 'Account Management API'),
-            ext(`${GCP}/apis/library/mybusinessbusinessinformation.googleapis.com${PRJ}`, 'Business Information API')] })] }),
+            ext(`${GCP}/apis/library/mybusinessbusinessinformation.googleapis.com${PRJ}`, 'Business Information API'),
+            ext(`${GCP}/apis/library/mybusiness.googleapis.com${PRJ}`, 'Google My Business API'),
+            ext(`${GCP}/apis/library/businessprofileperformance.googleapis.com${PRJ}`, 'Business Profile Performance API'),
+            ext(`${GCP}/apis/library/searchconsole.googleapis.com${PRJ}`, 'Search Console API'),
+            ext(`${GCP}/apis/library/siteverification.googleapis.com${PRJ}`, 'Site Verification API'),
+            ext(`${GCP}/apis/library/gmail.googleapis.com${PRJ}`, 'Gmail API')] })] }),
         jsxs('span', { className: 'grid gap-1', children: ['Open the sign-in screen settings. If it says Get started: app name "Site Studio", your email, audience External (or Internal if offered), your email again, agree, Create. Then on Audience, press Publish app, so the permission does not run out after a week.',
           jsx('span', { children: ext(`${GCP}/auth/overview${PRJ}`, 'Sign-in screen') })] }),
-        jsxs('span', { className: 'grid gap-1', children: ['Create the client: Application type "Desktop app", name "Site Studio", Create, then Download JSON.',
+        jsxs('span', { className: 'grid gap-1', children: ['Create the client: Application type "Desktop app", name "Site Studio", Create. Copy its Client ID and Client secret into Desktop → Plugins → Site Studio → Settings (Google client ID, Google client secret).',
           jsx('span', { children: ext(`${GCP}/auth/clients/create${PRJ}`, 'New client') })] }),
-        'In a PowerShell window, run tools\\set-google-client.ps1 from the Site Studio folder. It finds the download, checks it with Google, keeps it encrypted and offers to delete the download.',
         jsxs('span', { className: 'flex flex-wrap items-center gap-2', children: ['Then: ', jsx(Button, { size: 'sm', disabled: off, onClick: recheck, children: spin('recheck', 'Checking…', 'Check again') })] })]) })] })
   const level = (d?.findings || []).some(x => x.level === 'bad') ? 'bad' : (d?.findings || []).some(x => x.level === 'warn') ? 'warn' : (d?.findings || []).length ? 'ok' : null
 

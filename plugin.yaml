@@ -1,5 +1,5 @@
 name: site-studio
-version: 1.0.0
+version: 1.1.0
 kind: general
 description: Site Studio - live website preview with a design agent beside it, plus checks, publishing and Google tools (Hermes Desktop page)
 author: sneakyhipp0
@@ -7,7 +7,74 @@ license: MIT
 homepage: https://github.com/sneakyhipp0/hermes-site-studio
 tags: [website, design, nextjs, desktop, seo]
 requires_hermes: ">=1.0.3"
+optional_env:
+  - name: SITE_STUDIO_GOOGLE_CLIENT_ID
+    description: Client ID of your Google Cloud "Desktop app" OAuth client (Business Profile, Search Console, Gmail)
+  - name: SITE_STUDIO_GOOGLE_CLIENT_SECRET
+    description: That client's secret
+    password: true
+oauth:
+  - id: google
+    authorize_url: https://accounts.google.com/o/oauth2/v2/auth
+    token_url: https://oauth2.googleapis.com/token
+    scopes:
+      - openid
+      - https://www.googleapis.com/auth/userinfo.email
+      - https://www.googleapis.com/auth/business.manage
+      - https://www.googleapis.com/auth/webmasters
+      - https://www.googleapis.com/auth/siteverification
+    client_id_env: SITE_STUDIO_GOOGLE_CLIENT_ID
+    client_secret_env: SITE_STUDIO_GOOGLE_CLIENT_SECRET
+    hosts:
+      - openidconnect.googleapis.com
+      - mybusinessaccountmanagement.googleapis.com
+      - mybusinessbusinessinformation.googleapis.com
+      - mybusiness.googleapis.com
+      - businessprofileperformance.googleapis.com
+      - www.googleapis.com
+      - searchconsole.googleapis.com
+    authorize_params: {access_type: offline, prompt: consent}
+  - id: gmail
+    authorize_url: https://accounts.google.com/o/oauth2/v2/auth
+    token_url: https://oauth2.googleapis.com/token
+    scopes:
+      - openid
+      - https://www.googleapis.com/auth/userinfo.email
+      - https://www.googleapis.com/auth/gmail.send
+    client_id_env: SITE_STUDIO_GOOGLE_CLIENT_ID
+    client_secret_env: SITE_STUDIO_GOOGLE_CLIENT_SECRET
+    hosts:
+      - openidconnect.googleapis.com
+      - gmail.googleapis.com
+    authorize_params: {access_type: offline, prompt: consent}
 config_schema:
+  google_client_id:
+    type: secret
+    env: SITE_STUDIO_GOOGLE_CLIENT_ID
+    label: Google client ID
+    description: >-
+      Client ID of a "Desktop app" OAuth client in your own Google Cloud project (Business Profile panel → Set up
+      Google shows how). Then sign in once in a terminal: hermes auth add site-studio:google
+  google_client_secret:
+    type: secret
+    env: SITE_STUDIO_GOOGLE_CLIENT_SECRET
+    label: Google client secret
+    description: That client's secret.
+  google_cloud_project:
+    type: str
+    default: ""
+    label: Google Cloud project ID (optional)
+    description: Your project's ID (like site-studio-123456), so Studio's "Switch on" buttons open the right project.
+  places_key:
+    type: secret
+    env: SITE_STUDIO_PLACES_KEY
+    label: Google Places API key (optional)
+    description: For looking a business up on Google Maps when you do not manage its Business Profile.
+  cloudflare_token:
+    type: secret
+    env: SITE_STUDIO_CLOUDFLARE_TOKEN
+    label: Cloudflare API token (optional)
+    description: A token with DNS edit rights, for moving a domain's DNS records between Cloudflare and Vercel.
   claude_model:
     type: str
     default: ""

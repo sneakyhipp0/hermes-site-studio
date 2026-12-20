@@ -2987,6 +2987,9 @@ def _setup_items() -> list[dict]:
         {"id": "starter", "label": "The site starter (for New site, Remix and Rebuild)",
          "ok": (STARTER / "scripts" / "new-site.mjs").exists(), "need": False,
          "fix": {"action": "starter", "label": "Get the site starter"}, "hint": f"Downloads it into {STARTER}."},
+        {"id": "google", "label": "Google sign-in (Business Profile, Search Console)", "ok": _google_status().get("connected", False),
+         "need": False, "hint": "Optional: the Business Profile panel shows how to set up Google for Studio; then run "
+                                f"`{_GOOGLE_SIGNIN_CMD}` once in a terminal."},
         {"id": "gh", "label": "GitHub CLI, signed in (Connect to GitHub and Vercel)", "ok": gh_ok, "need": False,
          "hint": "Optional, for publishing: install GitHub CLI (cli.github.com) and run `gh auth login` once."},
         {"id": "vercel", "label": "Vercel CLI (publishing)", "ok": bool(VERCEL_CMD), "need": False,
@@ -7573,41 +7576,20 @@ def _dns_err(data) -> str:
 
 
 # ---- Cloudflare's API --------------------------------------------------------------------------
-# Its token is kept encrypted for this Windows account (tools/set-cloudflare-token.ps1). It is read
+# Its token is a Hermes secret (SITE_STUDIO_CLOUDFLARE_TOKEN: Desktop → Plugins → Site Studio). It is read
 # only to send it to Cloudflare, and never shown, logged or written anywhere else.
 _CF_API = "https://api.cloudflare.com/client/v4"
-_CF_TOKEN_FILE = DATA / "secrets" / "cloudflare-token.dpapi"
-
-
-def _dpapi_unprotect(raw: bytes) -> bytes:
-    import ctypes
-    import ctypes.wintypes as wt
-
-    class _Blob(ctypes.Structure):
-        _fields_ = [("cbData", wt.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
-
-    buf = ctypes.create_string_buffer(raw, len(raw))
-    src, out = _Blob(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), _Blob()
-    if not ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(out)):
-        raise OSError("could not decrypt")
-    try:
-        return ctypes.string_at(out.pbData, out.cbData)
-    finally:
-        ctypes.windll.kernel32.LocalFree(out.pbData)
 
 
 def _cf_token() -> str | None:
-    try:
-        return _dpapi_unprotect(bytes.fromhex(_CF_TOKEN_FILE.read_text(encoding="ascii").strip())).decode("utf-16-le").strip() or None
-    except (OSError, ValueError, AttributeError):
-        return None
+    return _secret("SITE_STUDIO_CLOUDFLARE_TOKEN") or None
 
 
 def _cf_api(path: str, method: str = "GET", body: dict | None = None, timeout: int = 30):
     """One call to Cloudflare's API. Returns (ok, parsed JSON); (False, None) when there was no answer."""
     tok = _cf_token()
     if not tok:
-        raise HTTPException(409, "Studio has no Cloudflare token yet. Add one with tools\\set-cloudflare-token.ps1 (run it in a PowerShell window).")
+        raise HTTPException(409, "Studio has no Cloudflare token yet. Add it in Desktop → Plugins → Site Studio → Settings (Cloudflare API token).")
     req = urllib.request.Request(_CF_API + path, method=method, data=None if body is None else json.dumps(body).encode("utf-8"),
                                  headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
     try:
@@ -9147,13 +9129,13 @@ def _health_live(p: dict) -> list[dict]:
 
 def _health_google(p: dict) -> list[dict]:
     """Google's view of the site, from the last Search Console read (the weekly automatic one, or the
-    owner's "Read from Google"). Nothing until the site's robot was set up and read once."""
+    owner's "Read from Google"). Nothing until Search Console was connected and read once."""
     saved = _read_json(_gsc_file(p), {})
     last, auto = saved.get("last") or {}, saved.get("auto") or {}
     out: list[dict] = []
     if auto.get("error") and float(auto.get("at") or 0) >= float(last.get("at") or 0):
         out.append({"group": "google", "level": "warn", "title": "Google could not be read this week", "detail": str(auto["error"])[:300],
-                    "fix": "Open the Search Console tab and press Read from Google to see the problem. If the robot lost access, add it back there."})
+                    "fix": "Open the Search Console tab and press Read from Google to see the problem. If your Google account lost access to the site there, add it back."})
     if not last:
         return out
     when = f"Google's numbers from {last.get('start')} to {last.get('end')} (read {time.strftime('%b %d', time.localtime(float(last.get('at') or 0)))})."
@@ -9173,7 +9155,7 @@ def _health_google(p: dict) -> list[dict]:
         out.append(g)
     if last.get("searchError"):
         out.append({"group": "google", "level": "warn", "title": "Google's search numbers could not be read", "detail": str(last["searchError"])[:300],
-                    "fix": "Press Read from Google in the Search Console tab later; if it keeps failing, check the robot's access there.",
+                    "fix": "Press Read from Google in the Search Console tab later; if it keeps failing, check that your Google account still has access to the site there.",
                     "transient": True, "unsettles": ["clicks"]})
     now, before = last.get("now") or {}, last.get("before") or {}
     c_now, c_before = int(now.get("clicks") or 0), int(before.get("clicks") or 0)
@@ -10083,7 +10065,7 @@ def _gsc_auto_read(p: dict, robot: dict) -> None:
         if not pick.get("property"):
             if not last_at:
                 return
-            err = "The robot no longer sees this site in Search Console."
+            err = "Your Google account no longer sees this site in Search Console."
         else:
             try:
                 fresh = _gsc_read(p, robot["key"], pick, save=False)
@@ -10105,7 +10087,7 @@ def _gsc_auto_read(p: dict, robot: dict) -> None:
 
 
 def _gsc_robot() -> dict | None:
-    """The robot's key and the Search Console properties it sees, once per daily run (None: no robot)."""
+    """The owner's Google sign-in and the Search Console properties it sees, once per daily run (None: not connected)."""
     key = _gsc_key()
     if not key:
         return None
@@ -10195,11 +10177,10 @@ def health_fix_note(pid: str, summary: str) -> None:
 
 # ---- Search Console ------------------------------------------------------------------------------
 # Google's own view of each site (searches, which pages are in Google, the sitemap), read through the
-# owner's "robot" (a Google service account; its key is stored encrypted by tools/set-google-robot.ps1).
+# owner's own Google sign-in, held by Hermes (`hermes auth add site-studio:google`; see the Google section).
 # Everything here only reads from Google, except sending the sitemap, which the owner presses.
-_GSC_KEY_FILE = DATA / "secrets" / "google-robot.dpapi"
 _GSC_BUSY: set[str] = set()
-_GSC_SITES: dict[str, tuple[float, list]] = {}  # robot email -> (when, Search Console properties it sees)
+_GSC_SITES: dict[str, tuple[float, list]] = {}  # signed-in email -> (when, Search Console properties it sees)
 _GSC_MOD: list = []
 _GSC_FILE_RE = re.compile(r"^google[0-9a-f]{16}\.html$")
 
@@ -10222,12 +10203,15 @@ def _gsc():
 
 
 def _gsc_key() -> dict | None:
-    """The robot's key, decrypted in memory only (None when there is none or it cannot be read)."""
+    """Who Studio reads Search Console as: the owner's Google sign-in ({"type": "user", "client_email": email}), or
+    None when Google is not connected. No key: Hermes attaches the sign-in to each call (tools/gsc.py)."""
     try:
-        info = json.loads(_dpapi_unprotect(bytes.fromhex(_GSC_KEY_FILE.read_text(encoding="ascii").strip())).decode("utf-16-le"))
-    except (OSError, ValueError, AttributeError):
-        return None
-    return info if _gsc().valid_key(info) is None else None
+        if not (_secret("SITE_STUDIO_GOOGLE_CLIENT_ID") and _secret("SITE_STUDIO_GOOGLE_CLIENT_SECRET")):
+            return None
+    except HTTPException:
+        return None          # the Search Console view shows Google's own status line (signInError) for this
+    st = _google_check("google")
+    return {"type": "user", "client_email": st.get("email") or "your Google account"} if st.get("ok") else None
 
 
 def _gsc_err(e: Exception) -> HTTPException:
@@ -10451,7 +10435,7 @@ def _gsc_decorate(p: dict, last: dict | None) -> dict | None:
                                "Removing only takes the old address off Search Console's sitemap list and report; no page is removed from Google." if can_send
                                else "The current sitemap is already with Google, so press \"Remove old sitemap…\" (below) to take the old address off Search Console's sitemap list and report. "
                                     "No page is removed from Google." if sent and writable
-                               else "Studio's robot can only read this site in Search Console, so do this there: open Sitemaps in Search Console "
+                               else "Your Google account can only read this site in Search Console, so do this there: open Sitemaps in Search Console "
                                     f"(link below), enter sitemap.xml under \"Add a new sitemap\" (or the full address {current} if it asks for one) and press Submit. Then click the old address and choose ⋮ (top right) → Remove sitemap."))
                 if can_send:
                     f["sendSitemap"] = current
@@ -10651,7 +10635,7 @@ def gsc_refresh(body: dict = Body(...)):
     p = _project(body.get("project", ""))
     key = _gsc_key()
     if not key:
-        raise HTTPException(409, "Studio has no Search Console robot yet. Follow the steps in this section to set it up.")
+        raise HTTPException(409, "Google is not connected yet. Follow the steps in this section.")
     with _lock:
         if p["id"] in _GSC_BUSY:
             raise HTTPException(409, "Search Console is already being read for this site. Wait for it to finish.")
@@ -10663,7 +10647,7 @@ def gsc_refresh(body: dict = Body(...)):
         except g.GscError as e:
             raise _gsc_err(e) from None
         if not pick.get("property"):
-            raise HTTPException(409, "The robot cannot see this site in Search Console yet. Follow the steps in this section.")
+            raise HTTPException(409, "Your Google account cannot see this site in Search Console yet. Follow the steps in this section.")
         _gsc_read(p, key, pick)
     finally:
         with _lock:
@@ -10754,15 +10738,15 @@ def gsc_sitemap_submit(body: dict = Body(...)):
     p = _project(body.get("project", ""))
     key = _gsc_key()
     if not key:
-        raise HTTPException(409, "Studio has no Search Console robot yet.")
+        raise HTTPException(409, "Google is not connected yet.")
     g = _gsc()
     try:
         pick = _gsc_pick(p, _gsc_sites(key, fresh=True))
         base = _gsc_page_base(p, pick["property"]) if pick.get("property") else None
         if not pick.get("property") or not base:
-            raise HTTPException(409, "The robot cannot see this site in Search Console yet.")
+            raise HTTPException(409, "Your Google account cannot see this site in Search Console yet.")
         if pick.get("permission") == "siteRestrictedUser":
-            raise HTTPException(403, "The robot has \"Restricted\" permission, which can only read. In Search Console: Settings → Users and permissions → the robot → change it to \"Full\".")
+            raise HTTPException(403, "Your Google account has \"Restricted\" permission on this site, which can only read. In Search Console: Settings → Users and permissions → your account → change it to \"Full\".")
         feed = urllib.parse.urljoin(base, "sitemap.xml")
         want = str(body.get("sitemap") or "")
         if want and want != feed:  # the owner confirmed a different address than Google's current view gives
@@ -10787,16 +10771,16 @@ def gsc_sitemap_remove(body: dict = Body(...)):
     old = str(body.get("sitemap") or "")
     key = _gsc_key()
     if not key:
-        raise HTTPException(409, "Studio has no Search Console robot yet.")
+        raise HTTPException(409, "Google is not connected yet.")
     g = _gsc()
     try:
         pick = _gsc_pick(p, _gsc_sites(key, fresh=True))
         prop = pick.get("property")
         base = _gsc_page_base(p, prop) if prop else None
         if not prop or not base:
-            raise HTTPException(409, "The robot cannot see this site in Search Console yet.")
+            raise HTTPException(409, "Your Google account cannot see this site in Search Console yet.")
         if pick.get("permission") == "siteRestrictedUser":
-            raise HTTPException(403, "The robot has \"Restricted\" permission, which can only read. In Search Console: Settings → Users and permissions → the robot → change it to \"Full\".")
+            raise HTTPException(403, "Your Google account has \"Restricted\" permission on this site, which can only read. In Search Console: Settings → Users and permissions → your account → change it to \"Full\".")
         current = urllib.parse.urljoin(base, "sitemap.xml")
         maps = _gsc_maps(g, key, prop)
         paths = {str(m.get("path") or "") for m in maps}
@@ -10873,14 +10857,13 @@ def _gsc_write_public(p: dict, name: str) -> None:
         raise HTTPException(500, "Studio could not write the file. Try again.") from None
 
 
-# ---- The robot verifies itself (owner request 2026-12-13) ------------------------------------------
-# When Search Console's "Add user" refuses the robot's email ("User not found", a known Google bug with
-# service-account emails), the robot can prove ownership itself through Google's Site Verification API:
-#   1. start: Google names the robot's own file; Studio writes it into the site's public folder (local only);
+# ---- Verify the site with the owner's Google account ----------------------------------------------
+# When the owner's account cannot see the site in Search Console yet, Studio can prove ownership for it
+# through Google's Site Verification API:
+#   1. start: Google names the account's own file; Studio writes it into the site's public folder (local only);
 #   2. the owner publishes as usual (Push for preview, then Go live);
-#   3. finish: Google checks the file on the live site, the robot becomes a verified OWNER of that address,
-#      and the address is added to the robot's Search Console. The file must stay on the site.
-# Owner rights go further than "Full" (the robot could add or remove users); the owner chose this knowingly.
+#   3. finish: Google checks the file on the live site, the account becomes a verified OWNER of that address,
+#      and the address is added to the account's Search Console. The file must stay on the site.
 def _gsc_robot_site(p: dict) -> str:
     site = _gsc_page_base(p, "sc-domain:")
     if not site:
@@ -10892,10 +10875,10 @@ def _gsc_robot_site(p: dict) -> str:
 def gsc_robot_verify_start(body: dict = Body(...)):
     p = _project(body.get("project", ""))
     if _is_remote(p):
-        raise HTTPException(400, "For a site on a server, the robot cannot add its file from here.")
+        raise HTTPException(400, "For a site on a server, Studio cannot add the verification file from here.")
     key = _gsc_key()
     if not key:
-        raise HTTPException(400, "Connect the robot first (set-google-robot.ps1).")
+        raise HTTPException(400, "Connect Google first (the steps above).")
     site = _gsc_robot_site(p)
     try:
         name = _gsc().verification_file(key, site)
@@ -10930,13 +10913,13 @@ def gsc_robot_verify_finish(body: dict = Body(...)):
     p = _project(body.get("project", ""))
     key = _gsc_key()
     if not key:
-        raise HTTPException(400, "Connect the robot first (set-google-robot.ps1).")
+        raise HTTPException(400, "Connect Google first (the steps above).")
     rv = _read_json(_gsc_file(p), {}).get("robotVerify") or {}
     site, name = str(rv.get("site") or ""), str(rv.get("name") or "")
     if not (site and _GSC_FILE_RE.match(name)):
-        raise HTTPException(400, "Start with \"Add the robot's file\" first.")
+        raise HTTPException(400, "Start with \"Add the verification file\" first.")
     if site != _gsc_robot_site(p):
-        raise HTTPException(400, "The site's live address changed since the robot's file was added. Press \"Add the robot's file\" again.")
+        raise HTTPException(400, "The site's live address changed since the verification file was added. Press \"Add the verification file\" again.")
     if not _gsc_file_live(site, name):
         raise HTTPException(400, f"{name} is not on the live site yet. Publish the site (Push for preview, then Go live), wait for it to finish, then press Finish again.")
     g = _gsc()
@@ -11677,16 +11660,15 @@ def _gbp_view(p: dict) -> dict:
             "findings": findings, "fixAll": _gbp_fix_all(findings), "busy": p["id"] in _GBP_BUSY, "days": _GBP_DAYS,
             "google": _google_status(), "linked": _gbp_linked(saved), **_gbp_extras(saved),
             "access": saved.get("access") if isinstance(saved.get("access"), dict) else None,
-            "places": _places_key() is not None, "placesLeft": _places_left()}
+            "places": _places_ready(), "placesLeft": _places_left()}
 
 
 # ---- Fill in from Google (Places API) -------------------------------------------------------------
 # The fallback for a business whose profile Studio cannot read through the owner's Google sign-in (the
 # client keeps control of it): Studio fills the profile form from Google's public Places data. The owner pastes the Maps link (or types the name and town), picks the business, checks the
 # form and presses Save. Nothing is changed on Google. The key is kept encrypted for this Windows account
-# (tools/set-places-key.ps1), sent only to Google, and never shown or logged. Studio stops itself at
+# (a Hermes secret, SITE_STUDIO_PLACES_KEY), sent only to Google, and never shown or logged. Studio stops itself at
 # _PLACES_DAILY lookups a day, whatever Google's own limits are.
-_PLACES_KEY_FILE = DATA / "secrets" / "places-key.dpapi"
 _PLACES_USE_FILE = DATA / "places-usage.json"
 _PLACES_API = "https://places.googleapis.com/v1"
 _PLACES_DAILY = 20
@@ -11695,11 +11677,15 @@ _PLACES_ID = re.compile(r"^[A-Za-z0-9_-]{10,300}$")
 _PLACES_HOPS = {"maps.app.goo.gl", "goo.gl", "g.page", "g.co", "share.google", "maps.google.com", "www.google.com", "google.com", "search.google.com"}
 
 
-def _places_key() -> str | None:
+def _places_ready() -> bool:
     try:
-        return _dpapi_unprotect(bytes.fromhex(_PLACES_KEY_FILE.read_text(encoding="ascii").strip())).decode("utf-16-le").strip() or None
-    except (OSError, ValueError, AttributeError):
-        return None
+        return _places_key() is not None
+    except HTTPException:     # the lookup itself says why (a profile-scope problem); the panel still opens
+        return False
+
+
+def _places_key() -> str | None:
+    return _secret("SITE_STUDIO_PLACES_KEY") or None
 
 
 def _places_used(day: str) -> int:
@@ -11739,7 +11725,7 @@ def _places_spend() -> None:
 def _places_call(method: str, path: str, fields: str, body: dict | None = None) -> dict:
     key = _places_key()
     if not key:
-        raise HTTPException(409, "Google lookups are not connected yet. Run tools\\set-places-key.ps1 in a PowerShell window, then try again.")
+        raise HTTPException(409, "Google lookups are not set up yet: add a Places API key in Desktop → Plugins → Site Studio → Settings, then try again.")
     _places_spend()
     req = urllib.request.Request(_PLACES_API + path, method=method, data=None if body is None else json.dumps(body).encode("utf-8"),
                                  headers={"X-Goog-Api-Key": key, "X-Goog-FieldMask": fields, "Content-Type": "application/json",
@@ -11759,7 +11745,7 @@ def _places_call(method: str, path: str, fields: str, body: dict | None = None) 
             raise HTTPException(502, "Google wants a billing account on the Site Studio Google Cloud project before it answers lookups.") from None
         if e.code in (400, 403) and ("api key" in msg or "api_key" in msg or "not authorized" in msg or "blocked" in msg):
             raise HTTPException(502, "Google did not accept Studio's Places key. Check the key is restricted to \"Places API (New)\" "
-                                     "(not another API), or make a new one and run tools\\set-places-key.ps1 again.") from None
+                                     "(not another API), or make a new one and put it in Site Studio's settings.") from None
         if e.code == 404:
             raise HTTPException(404, "Google could not find that business any more. Look it up again.") from None
         if e.code == 429:
@@ -11936,21 +11922,18 @@ def gbp_fetch(body: dict = Body(...)):
     return {"draft": draft, "notes": notes, "left": _places_left()}
 
 
-# ---- Google Business Profile API (the owner's own Google sign-in) ---------------------------------
-# Studio reads each site's Business Profile straight from Google, as the owner, with the owner's one-time
-# permission ("Connect Google"). Only reading: nothing on Google is changed from here. The sign-in uses
-# the Site Studio Cloud project's "Desktop app" client (stored by tools/set-google-client.ps1) and a
-# one-off listener on 127.0.0.1 for Google's answer. The permission Google gives back (a refresh token)
-# is kept encrypted for this Windows account, sent only to Google, and never shown or logged.
-_GOOGLE_CLIENT_FILE = DATA / "secrets" / "google-client.dpapi"
-_GOOGLE_OWNER_FILE = DATA / "secrets" / "google-owner.dpapi"
-_GOOGLE_SCOPE = "openid email https://www.googleapis.com/auth/business.manage"
-_GOOGLE_MANAGE = "https://www.googleapis.com/auth/business.manage"
-_GOOGLE_MAIL = "https://www.googleapis.com/auth/gmail.send"  # only to send the access request the owner presses Send on
+# ---- Google (the owner's own Google sign-in, held by Hermes) ----------------------------------------
+# Studio calls Google as the owner through Hermes: plugin.yaml declares the owner's own OAuth client (the
+# "Desktop app" client of their Google Cloud project, in SITE_STUDIO_GOOGLE_CLIENT_ID / _SECRET) under `oauth:`,
+# the owner signs in once with `hermes auth add site-studio:google` (and, to let Studio send the access-request
+# email, `hermes auth add site-studio:gmail`), and every call goes through credentialed_provider_request: Hermes
+# stores and refreshes the token and attaches it; Studio never sees it.
+_GOOGLE_SIGNIN_CMD = "hermes auth add site-studio:google"
+_GMAIL_SIGNIN_CMD = "hermes auth add site-studio:gmail"
 _GMAIL_SEND = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send"
-_GOOGLE_LOCK = threading.RLock()  # re-entrant: _google_signin_stop takes it, also from callers that hold it
-_GOOGLE_TOKEN: dict = {}  # {"access", "exp"} in memory only
-_GOOGLE_SIGNIN: dict = {}  # the sign-in in progress
+_GOOGLE_USERINFO = "https://openidconnect.googleapis.com/v1/userinfo"
+_GOOGLE_LOCK = threading.RLock()
+_GOOGLE_SEEN: dict = {}   # "google"/"gmail" -> (when, result) of the last sign-in check (a minute)
 _GBPAPI_ACCT = "https://mybusinessaccountmanagement.googleapis.com/v1"
 _GBPAPI_INFO = "https://mybusinessbusinessinformation.googleapis.com/v1"
 _GBPAPI_MASK = "name,title,phoneNumbers,storefrontAddress,regularHours,metadata,serviceArea,openInfo"
@@ -11961,247 +11944,127 @@ _GBPAPI_PERF = "https://businessprofileperformance.googleapis.com/v1"
 _GBPAPI_DAYS = {"SUNDAY": 0, "MONDAY": 1, "TUESDAY": 2, "WEDNESDAY": 3, "THURSDAY": 4, "FRIDAY": 5, "SATURDAY": 6}
 
 
-def _dpapi_protect(raw: bytes) -> bytes:
-    import ctypes
-    import ctypes.wintypes as wt
+class _NotSignedIn(Exception):
+    pass
 
-    class _Blob(ctypes.Structure):
-        _fields_ = [("cbData", wt.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
 
-    buf = ctypes.create_string_buffer(raw, len(raw))
-    src, out = _Blob(len(raw), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char))), _Blob()
-    if not ctypes.windll.crypt32.CryptProtectData(ctypes.byref(src), None, None, None, None, 0, ctypes.byref(out)):
-        raise OSError("could not encrypt")
+def _secret(name: str) -> str:
+    """A secret Hermes holds for Site Studio (the owner sets it in Desktop → Plugins → Site Studio, or with
+    `hermes config set NAME value`); '' when it is genuinely not set. A Hermes process that cannot tell which profile's
+    secrets to use (multiplexing with no profile scope) is an error, never "not set": re-entering the key could not
+    fix it."""
     try:
-        return ctypes.string_at(out.pbData, out.cbData)
-    finally:
-        ctypes.windll.kernel32.LocalFree(out.pbData)
-
-
-def _secret_read(path: Path) -> dict | None:
-    """A JSON secret kept the PowerShell way (DPAPI over UTF-16, as hex)."""
-    try:
-        v = json.loads(_dpapi_unprotect(bytes.fromhex(path.read_text(encoding="ascii").strip())).decode("utf-16-le"))
-    except (OSError, ValueError, AttributeError):
-        return None
-    return v if isinstance(v, dict) else None
-
-
-def _secret_write(path: Path, obj: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(_dpapi_protect(json.dumps(obj).encode("utf-16-le")).hex(), encoding="ascii")
-    os.replace(tmp, path)
-
-
-def _google_client() -> tuple[str, str] | None:
-    c = (_secret_read(_GOOGLE_CLIENT_FILE) or {}).get("installed") or {}
-    cid, sec = str(c.get("client_id") or ""), str(c.get("client_secret") or "")
-    return (cid, sec) if cid.endswith(".apps.googleusercontent.com") and sec else None
-
-
-def _google_status() -> dict:
-    own = _secret_read(_GOOGLE_OWNER_FILE) or {}
-    si = _GOOGLE_SIGNIN
-    proj = str(((_secret_read(_GOOGLE_CLIENT_FILE) or {}).get("installed") or {}).get("project_id") or "")
-    return {"setup": _google_client() is not None, "connected": bool(own.get("refresh")), "email": own.get("email"),
-            "project": proj if re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", proj) else "",
-            "mail": bool(own.get("refresh")) and _GOOGLE_MAIL in (own.get("scopes") or []), "expired": bool(own.get("expired")), "signingIn": bool(si.get("server")) and (si.get("until") or 0) > time.time(),
-            "signInError": si.get("error")}
-
-
-def _google_token_call(form: dict) -> dict:
-    req = urllib.request.Request("https://oauth2.googleapis.com/token", method="POST", data=urllib.parse.urlencode(form).encode("ascii"),
-                                 headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "SiteStudio/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            v = json.loads(r.read(200_000) or b"{}")
-            return v if isinstance(v, dict) else {"error": "bad answer"}
-    except urllib.error.HTTPError as e:
-        try:
-            err = json.loads(e.read(50_000) or b"{}")
-        except ValueError:
-            err = {}
-        return {"error": str((err if isinstance(err, dict) else {}).get("error") or f"http {e.code}")[:60]}
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-        return {"error": "network"}
-
-
-def _google_email(id_token: str) -> str:
-    """The signed-in account's email, from the id_token Google's token endpoint just sent over TLS (shown only to the owner)."""
-    import base64
-    try:
-        part = id_token.split(".")[1]
-        v = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
-        return _gbp_text(v.get("email"), 120) if v.get("email_verified", True) else ""
-    except (IndexError, ValueError, AttributeError):
+        from agent.secret_scope import get_secret_str
+    except ImportError:
         return ""
+    try:
+        return get_secret_str(name, "").strip()
+    except Exception as e:  # noqa: BLE001  (UnscopedSecretError and the like)
+        raise HTTPException(500, f"Site Studio could not read its keys in this Hermes process ({type(e).__name__}). "
+                                 "Open Site Studio from the default profile; if it keeps happening, restart Hermes.") from None
 
 
-def _google_access() -> str:
+def _google_request(provider: str, method: str, url: str, body=None, timeout: float = 30.0):
+    """(status, parsed JSON or {}) of one call with the owner's sign-in attached by Hermes. Raises _NotSignedIn
+    when this profile has no usable sign-in for `provider`, HTTPException for Hermes-side problems."""
+    try:
+        from hermes_cli.plugin_provider_requests import ProviderNotSignedIn, credentialed_provider_request
+        from hermes_cli.auth_constants import AuthError
+    except ImportError:
+        raise HTTPException(409, "This Hermes is too old for Site Studio's Google features (it needs plugin sign-ins).") from None
+    try:
+        r = credentialed_provider_request(provider, method, url, json=body, timeout=timeout)
+    except ProviderNotSignedIn:
+        raise _NotSignedIn(provider) from None
+    except AuthError as e:
+        code = str(getattr(e, "code", "") or "")
+        if code in ("oauth_client_id_missing", "oauth_client_secret_missing"):
+            raise HTTPException(409, "Site Studio's Google client is not set yet: add SITE_STUDIO_GOOGLE_CLIENT_ID and "
+                                     "SITE_STUDIO_GOOGLE_CLIENT_SECRET (Desktop → Plugins → Site Studio).") from None
+        if code in ("invalid_client", "unauthorized_client", "invalid_scope"):
+            raise HTTPException(409, "Google turned Site Studio's client down. Check the client id and secret in Site Studio's "
+                                     "settings, then sign in again: " + (_GMAIL_SIGNIN_CMD if provider == "gmail" else _GOOGLE_SIGNIN_CMD)) from None
+        raise HTTPException(502, "Google did not answer Studio's sign-in just now. Try again in a minute.") from None
+    except PermissionError:
+        raise HTTPException(500, "Hermes refused to send the Google sign-in to that address.") from None
+    except ImportError:
+        raise HTTPException(409, "This Hermes is too old (or incomplete) for Site Studio's Google features: update Hermes.") from None
+    except (OSError, ValueError) as e:  # network trouble (httpx errors are OSError/ValueError subclasses or rebuilt)
+        raise HTTPException(502, f"Could not reach Google ({type(e).__name__}). Check the internet connection and try again.") from None
+    except Exception as e:  # noqa: BLE001  (httpx errors rebuilt without their request)
+        raise HTTPException(502, f"Could not reach Google ({type(e).__name__}). Check the internet connection and try again.") from None
+    try:
+        data = r.json() if r.body.strip() else {}
+    except ValueError:
+        data = {}
+    return r.status, (data if isinstance(data, (dict, list)) else {})
+
+
+def _google_check(provider: str) -> dict:
+    """{"ok", "email"?, "error"?} for a sign-in, checked at most once a minute."""
     with _GOOGLE_LOCK:
-        if _GOOGLE_TOKEN.get("exp", 0) > time.time() + 60:
-            return _GOOGLE_TOKEN["access"]
-        cl = _google_client()
-        if not cl:
-            raise HTTPException(409, "Studio's Google sign-in is not set up yet (see Business Profile → Connect Google).")
-        own = _secret_read(_GOOGLE_OWNER_FILE) or {}
-        if not own.get("refresh"):
-            raise HTTPException(409, "Connect Google first: Business Profile → Connect Google.")
-        r = _google_token_call({"client_id": cl[0], "client_secret": cl[1], "refresh_token": own["refresh"], "grant_type": "refresh_token"})
-        if r.get("error") in ("invalid_grant", "unauthorized_client", "invalid_client"):
-            _secret_write(_GOOGLE_OWNER_FILE, {"email": own.get("email"), "expired": True})
-            raise HTTPException(409, "Google's permission for Studio has ended (removed, password changed, or the sign-in was a test one). "
-                                     "Press Connect Google again.")
-        if not r.get("access_token"):
-            raise HTTPException(502, "Google did not answer Studio's sign-in. Check the internet connection and try again.")
-        _GOOGLE_TOKEN.update(access=str(r["access_token"]), exp=time.time() + max(120, min(int(r.get("expires_in") or 3000), 3600)))
-        return _GOOGLE_TOKEN["access"]
+        hit = _GOOGLE_SEEN.get(provider)
+        if hit and time.time() - hit[0] < 60:
+            return hit[1]
+    try:
+        if provider == "google":
+            st, data = _google_request("google", "GET", _GOOGLE_USERINFO, timeout=20)
+            out = {"ok": st == 200, "email": _gbp_text((data or {}).get("email") if isinstance(data, dict) else "", 120)}
+            if st != 200:
+                out["error"] = f"Google answered {st} when Studio checked the sign-in."
+        else:  # the Gmail grant's own identity (it carries openid + email too), so mail never goes out as another account
+            st, data = _google_request("gmail", "GET", _GOOGLE_USERINFO, timeout=20)
+            out = {"ok": st == 200, "email": _gbp_text((data or {}).get("email") if isinstance(data, dict) else "", 120)}
+            if st == 401:
+                out["error"] = f"Google no longer accepts Studio's Gmail sign-in. Run `{_GMAIL_SIGNIN_CMD}` again."
+            elif st != 200:
+                out["error"] = f"Google answered {st} when Studio checked the Gmail sign-in. Try again in a minute."
+    except _NotSignedIn:
+        out = {"ok": False}
+    except HTTPException as e:
+        out = {"ok": False, "error": str(e.detail)}
+    with _GOOGLE_LOCK:
+        _GOOGLE_SEEN[provider] = (time.time(), out)
+    return out
 
 
-def _google_signin_stop(srv=None) -> None:
-    """Stops a sign-in listener: the current one, or only the given one (an older sign-in never stops a newer one)."""
-    with _GOOGLE_LOCK:  # the check and the clearing together, so a newer sign-in is never cleared by an older one
-        cur = _GOOGLE_SIGNIN.get("server")
-        if srv is None or srv is cur:
-            srv = cur
-            _GOOGLE_SIGNIN["server"] = None
-            _GOOGLE_SIGNIN["state"] = None
-    if srv is not None:  # shut down in its own thread, outside the lock
-        threading.Thread(target=lambda: (srv.shutdown(), srv.server_close()), daemon=True).start()
+def _google_status(fresh: bool = False) -> dict:
+    if fresh:
+        with _GOOGLE_LOCK:
+            _GOOGLE_SEEN.clear()
+    try:
+        setup = bool(_secret("SITE_STUDIO_GOOGLE_CLIENT_ID") and _secret("SITE_STUDIO_GOOGLE_CLIENT_SECRET"))
+        scope_err = None
+    except HTTPException as e:
+        setup, scope_err = False, str(e.detail)
+    g = _google_check("google") if setup else {"ok": False}
+    m = _google_check("gmail") if setup and g.get("ok") else {"ok": False}
+    same = bool(m.get("ok") and g.get("email") and (m.get("email") or "").lower() == g["email"].lower())
+    mail_err = m.get("error") or (f"Studio's Gmail sign-in is {m.get('email') or 'another account'}, not {g.get('email')}: run "
+                                  f"`{_GMAIL_SIGNIN_CMD}` again and choose {g.get('email')}." if m.get("ok") and not same else None)
+    proj = str(ss_setting("google_cloud_project", "")).strip()
+    return {"setup": setup, "connected": bool(g.get("ok")), "email": g.get("email") or "", "mail": same, "mailError": mail_err,
+            "command": _GOOGLE_SIGNIN_CMD, "mailCommand": _GMAIL_SIGNIN_CMD, "signInError": scope_err or g.get("error"),
+            "project": proj if re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", proj) else ""}
 
 
 @router.post("/gbp/google/connect")
 def gbp_google_connect(body: dict = Body(default={})):
-    """Starts the owner's Google sign-in: returns Google's address for the browser, and waits for Google's answer on 127.0.0.1.
-    With {"mail": true} it also asks to send email (the access request to a client); permissions given before are kept."""
-    import base64
-    import hashlib
-    import http.server
-    import secrets as _secrets
-    cl = _google_client()
-    if not cl:
-        raise HTTPException(409, "Studio's Google sign-in is not set up yet. Follow \"Set up the Google sign-in\" first.")
+    """Hermes holds the sign-in: this only says which command signs in (run once in a terminal)."""
     want_mail = isinstance(body, dict) and body.get("mail") is True
-    keep_email = str((_secret_read(_GOOGLE_OWNER_FILE) or {}).get("email") or "") if want_mail else ""
-    state, verifier = _secrets.token_urlsafe(24), _secrets.token_urlsafe(64)
-    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
-
-    page = lambda title, text: ("<!doctype html><meta charset=utf-8><title>Site Studio</title><body style=\"font:16px system-ui;margin:4em auto;max-width:34em\">"
-                                f"<h2>{title}</h2><p>{text}</p></body>").encode("utf-8")
-
-    class Answer(http.server.BaseHTTPRequestHandler):
-        timeout = 10  # a connection that sends nothing (or half a request) is dropped, so the listener can always stop
-
-        def _current(self) -> bool:
-            return _GOOGLE_SIGNIN.get("state") == state and _GOOGLE_SIGNIN.get("server") is self.server
-
-        def _fail(self, text: str, page_text: str) -> None:
-            with _GOOGLE_LOCK:
-                if self._current():
-                    _GOOGLE_SIGNIN["error"] = text
-            self._send(200, page("Not connected", page_text))
-            _google_signin_stop(self.server)
-
-        def log_message(self, *a):  # nothing from Google's answer is logged
-            pass
-
-        def _send(self, code: int, body: bytes) -> None:
-            self.send_response(code)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.end_headers()
-            self.wfile.write(body)
-
-        def do_GET(self):  # noqa: N802
-            u = urllib.parse.urlsplit(self.path)
-            q = dict(urllib.parse.parse_qsl(u.query))
-            if u.path != "/" or not _secrets.compare_digest(q.get("state", ""), state) or not self._current():
-                return self._send(404, page("Not this one", "This is not the sign-in Studio is waiting for. Go back to Studio and press Connect Google again."))
-            if q.get("error") or not q.get("code"):
-                return self._fail("You did not give Studio permission on Google's page. Press Connect Google to try again.",
-                                  "Studio was not given permission. You can close this tab and try again from Studio.")
-            r = _google_token_call({"client_id": cl[0], "client_secret": cl[1], "code": q["code"], "code_verifier": verifier,
-                                    "grant_type": "authorization_code", "redirect_uri": f"http://127.0.0.1:{self.server.server_address[1]}/"})
-            granted = str(r.get("scope") or "").split()
-            if not r.get("refresh_token") or _GOOGLE_MANAGE not in granted:
-                why = ("Google's page had a box for \"See, edit, create and delete your Google business listings\" that was not ticked. "
-                       "Press Connect Google again and tick it." if r.get("refresh_token") else
-                       "Google did not finish the sign-in. Press Connect Google to try again.")
-                return self._fail(why, why)
-            with _GOOGLE_LOCK:
-                if not self._current():  # a newer Connect, or Disconnect, came while Google answered: this one is dropped
-                    self._send(200, page("Not connected", "A newer sign-in was started in Studio. Close this tab and use the newest one."))
-                    return _google_signin_stop(self.server)
-                new_email = _google_email(str(r.get("id_token") or ""))
-                if keep_email and new_email.lower() != keep_email.lower():  # another account was chosen: the connection stays as it was
-                    why = (f"That was {new_email or 'another Google account'}. Studio is connected as {keep_email}, so nothing changed. "
-                           f"Press Allow Studio to send email again and choose {keep_email}.")
-                    _GOOGLE_SIGNIN["error"] = why
-                    self._send(200, page("Not changed", why))
-                    return _google_signin_stop(self.server)
-                _secret_write(_GOOGLE_OWNER_FILE, {"refresh": r["refresh_token"], "email": new_email, "at": time.time(),
-                                                   "scopes": [x for x in granted if x in (_GOOGLE_MANAGE, _GOOGLE_MAIL)]})
-                _GOOGLE_TOKEN.clear()
-                if r.get("access_token"):
-                    _GOOGLE_TOKEN.update(access=str(r["access_token"]), exp=time.time() + max(120, min(int(r.get("expires_in") or 3000), 3600)))
-                no_mail = want_mail and _GOOGLE_MAIL not in granted
-                _GOOGLE_SIGNIN["error"] = ("Connected, but the box for sending email was not ticked, so Studio still cannot send the request. "
-                                           "Press Allow Studio to send email again and tick it.") if no_mail else None
-            self._send(200, page("Studio is connected", "Site Studio can now read your Business Profiles"
-                                 + (" and send the emails you press Send on" if want_mail and _GOOGLE_MAIL in granted else "")
-                                 + ". Close this tab and go back to Studio."))
-            _google_signin_stop(self.server)
-
-    with _GOOGLE_LOCK:
-        _google_signin_stop()
-        srv = http.server.HTTPServer(("127.0.0.1", 0), Answer)
-        srv.timeout = 5
-        port = srv.server_address[1]
-        _GOOGLE_SIGNIN.clear()
-        _GOOGLE_SIGNIN.update(state=state, server=srv, until=time.time() + 600, error=None)
-    threading.Thread(target=srv.serve_forever, daemon=True, name="google-signin").start()
-
-    def expire() -> None:
-        time.sleep(600)
-        with _GOOGLE_LOCK:
-            if _GOOGLE_SIGNIN.get("server") is srv:
-                _GOOGLE_SIGNIN["error"] = "The sign-in waited 10 minutes and stopped. Press Connect Google to start again."
-        _google_signin_stop(srv)
-    threading.Thread(target=expire, daemon=True).start()
-    auth = "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode({
-        "client_id": cl[0], "redirect_uri": f"http://127.0.0.1:{port}/", "response_type": "code",
-        "scope": _GOOGLE_SCOPE + (" " + _GOOGLE_MAIL if want_mail else ""), "include_granted_scopes": "true", "state": state,
-        **({"login_hint": keep_email} if keep_email else {}), "code_challenge": challenge, "code_challenge_method": "S256", "access_type": "offline", "prompt": "consent"})
-    return {"url": auth, "google": _google_status()}
+    st = _google_status(fresh=True)
+    return {"command": _GMAIL_SIGNIN_CMD if want_mail else _GOOGLE_SIGNIN_CMD, "google": st}
 
 
 @router.get("/gbp/google")
-def gbp_google():
-    return _google_status()
+def gbp_google(fresh: int = 0):
+    return _google_status(fresh=bool(fresh))
 
 
 @router.post("/gbp/google/disconnect")
 def gbp_google_disconnect():
-    """Forgets the owner's Google permission on this PC and asks Google to cancel it."""
-    with _GOOGLE_LOCK:
-        _google_signin_stop()  # a sign-in still waiting for Google cannot reconnect afterwards
-        _GOOGLE_SIGNIN["error"] = None
-        own = _secret_read(_GOOGLE_OWNER_FILE) or {}
-        _GOOGLE_TOKEN.clear()
-        try:
-            _GOOGLE_OWNER_FILE.unlink()
-        except FileNotFoundError:
-            pass
-    if own.get("refresh"):
-        try:
-            urllib.request.urlopen(urllib.request.Request("https://oauth2.googleapis.com/revoke", method="POST",
-                                                          data=urllib.parse.urlencode({"token": own["refresh"]}).encode("ascii"),
-                                                          headers={"Content-Type": "application/x-www-form-urlencoded"}), timeout=20).close()
-        except (urllib.error.URLError, TimeoutError, OSError):
-            pass  # forgotten here anyway; Google drops unused permissions by itself
-    return _google_status()
+    """Hermes holds the sign-in: this says how to remove it."""
+    return {"command": "hermes auth logout site-studio:google", "google": _google_status(fresh=True)}
 
 
 def _gbpapi(url: str, method: str = "GET", body: dict | None = None) -> dict:
@@ -12209,49 +12072,43 @@ def _gbpapi(url: str, method: str = "GET", body: dict | None = None) -> dict:
     Also Gmail's send, for the access request the owner pressed Send on."""
     gmail = url.startswith("https://gmail.googleapis.com/")
     svc = "Gmail" if gmail else "Google's Business Profile service"
-    tok = _google_access()
-    headers = {"Authorization": f"Bearer {tok}", "User-Agent": "SiteStudio/1.0"}
-    data_out = None
-    if body is not None:
-        headers["Content-Type"] = "application/json"
-        data_out = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(url, data=data_out, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
-            data = json.loads(r.read(5_000_000) or b"{}")
-    except urllib.error.HTTPError as e:
-        try:
-            err = (json.loads(e.read(200_000) or b"{}") or {}).get("error") or {}
-            msg, status = str(err.get("message") or ""), str(err.get("status") or "")
-        except (ValueError, AttributeError):
-            msg, status = "", ""
-        low = msg.lower()
-        if "has not been used" in low or "is disabled" in low:
-            api = ("Gmail API" if gmail else "My Business Account Management API" if "accountmanagement" in url else "Google My Business API" if url.startswith(_GBPAPI_V4)
-                   else "Business Profile Performance API" if url.startswith(_GBPAPI_PERF) else "My Business Business Information API")
-            raise HTTPException(502, f"The {api} is switched off in the Site Studio Google Cloud project. Use its "
-                                     "\"Switch on\" button, wait a minute, then try again.") from None
-        if gmail and e.code in (400, 403, 429):
-            if e.code == 403 and "insufficient" in low:
-                raise HTTPException(409, "Studio is not allowed to send email from this Google account yet. Press Allow Studio to send email.") from None
-            if e.code == 400:
-                raise HTTPException(400, "Gmail did not accept that email (check the address). Nothing was sent.") from None
-            raise HTTPException(429 if e.code == 429 else 403, "Gmail refused to send it just now"
-                                + (f" ({msg[:160]})" if msg else "") + ". Nothing was sent. Try again later.") from None
-        if e.code == 401:
-            _GOOGLE_TOKEN.clear()
-            raise HTTPException(502, "Google did not accept Studio's sign-in just now. Try again in a minute.") from None
-        if e.code == 429 or status == "RESOURCE_EXHAUSTED":
-            raise HTTPException(429, "Google says Studio's project has no Business Profile API allowance yet, or has used it up for now. "
-                                     "If Google's approval email arrived today, wait an hour and try again.") from None
-        if e.code == 403:
-            raise HTTPException(403, "The Google account Studio is connected with cannot see that. Connect with the account that manages the profile.") from None
-        if e.code == 404:
-            raise HTTPException(404, "Google could not find that business any more. Choose it again.") from None
-        raise HTTPException(502, f"{svc[0].upper() + svc[1:]} answered with an error (HTTP {e.code}). Try again in a minute.") from None
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
-        raise HTTPException(502, f"Could not reach {svc}. Check the internet connection and try again.") from None
-    return data if isinstance(data, dict) else {}
+        status, data = _google_request("gmail" if gmail else "google", method, url, body)
+    except _NotSignedIn:
+        if gmail:
+            raise HTTPException(409, f"Studio is not allowed to send email yet. Run `{_GMAIL_SIGNIN_CMD}` once in a terminal.") from None
+        raise HTTPException(409, f"Connect Google first: run `{_GOOGLE_SIGNIN_CMD}` once in a terminal.") from None
+    if status < 300:
+        return data if isinstance(data, dict) else {}
+    err = (data.get("error") if isinstance(data, dict) else None) or {}
+    msg = str(err.get("message") or "") if isinstance(err, dict) else ""
+    gstatus = str(err.get("status") or "") if isinstance(err, dict) else ""
+    low = msg.lower()
+    if "has not been used" in low or "is disabled" in low:
+        api = ("Gmail API" if gmail else "My Business Account Management API" if "accountmanagement" in url else "Google My Business API" if url.startswith(_GBPAPI_V4)
+               else "Business Profile Performance API" if url.startswith(_GBPAPI_PERF) else "My Business Business Information API")
+        raise HTTPException(502, f"The {api} is switched off in your Google Cloud project. Use its "
+                                 "\"Switch on\" button, wait a minute, then try again.")
+    if gmail and status in (400, 403, 429):
+        if status == 403 and "insufficient" in low:
+            raise HTTPException(409, f"Studio is not allowed to send email yet. Run `{_GMAIL_SIGNIN_CMD}` once in a terminal.")
+        if status == 400:
+            raise HTTPException(400, "Gmail did not accept that email (check the address). Nothing was sent.")
+        raise HTTPException(429 if status == 429 else 403, "Gmail refused to send it just now"
+                            + (f" ({msg[:160]})" if msg else "") + ". Nothing was sent. Try again later.")
+    if status == 401:
+        with _GOOGLE_LOCK:
+            _GOOGLE_SEEN.clear()
+        raise HTTPException(502, "Google did not accept Studio's sign-in just now. Try again; if it keeps happening, run "
+                                 f"`{_GMAIL_SIGNIN_CMD if gmail else _GOOGLE_SIGNIN_CMD}` again.")
+    if status == 429 or gstatus == "RESOURCE_EXHAUSTED":
+        raise HTTPException(429, "Google says your project has no Business Profile API allowance yet, or has used it up for now. "
+                                 "If Google's approval email arrived today, wait an hour and try again.")
+    if status == 403:
+        raise HTTPException(403, "The Google account Studio is connected with cannot see that. Connect with the account that manages the profile.")
+    if status == 404:
+        raise HTTPException(404, "Google could not find that business any more. Choose it again.")
+    raise HTTPException(502, f"{svc[0].upper() + svc[1:]} answered with an error (HTTP {status}). Try again in a minute.")
 
 
 def _gbpapi_pages(url: str, key: str, most: int = 5) -> list[dict]:
@@ -12489,7 +12346,7 @@ def gbp_google_ask_access(body: dict = Body(...)):
         raise HTTPException(400, "Give the email a subject (up to 200 characters).")
     if not text or len(text) > 6000:
         raise HTTPException(400, "Write the message (up to 6,000 characters).")
-    st = _google_status()
+    st = _google_status(fresh=True)   # both sign-ins checked now, never from the minute's cache: mail goes out as the account shown
     if not st["connected"]:
         raise HTTPException(409, "Connect Google first.")
     if not st["mail"]:
