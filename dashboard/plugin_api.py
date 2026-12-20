@@ -29,6 +29,7 @@ import tempfile
 import shutil
 import stat
 import subprocess
+import contextvars
 import threading
 import time
 import urllib.error
@@ -1069,7 +1070,7 @@ def _start_job(p: dict, job: Job, target) -> Job:
             except Exception:
                 pass
 
-    threading.Thread(target=runner, name=f"site-studio-{job.id}", daemon=True).start()
+    _thread(runner, name=f"site-studio-{job.id}").start()
     return job
 
 
@@ -1088,7 +1089,7 @@ def _stream(job: Job, cmd: list[str], cwd: str, env: dict, stdin_text: str | Non
         for raw in job.proc.stderr:
             err_lines.append(raw.decode("utf-8", "replace").rstrip())
 
-    t = threading.Thread(target=drain_err, daemon=True)
+    t = _thread(drain_err)
     t.start()
     timer = threading.Timer(timeout, lambda: (job.emit("error", f"Timed out after {timeout // 60} min."), _kill_tree(job.proc.pid if job.proc else None)))
     timer.start()
@@ -2722,7 +2723,7 @@ def _maybe_autosetup(p: dict) -> None:
             return
         _autosetup_last[p["id"]] = now
         _autosetup_running.add(p["id"])
-    threading.Thread(target=_autosetup, args=(p,), daemon=True).start()
+    _thread(_autosetup, p).start()
 
 
 # ---- "Connect to GitHub & Vercel" for a site that has neither yet (owner-confirmed, step by step, re-runnable)
@@ -5839,7 +5840,7 @@ def newsite_import(body: dict = Body(...)):
             job.ended = time.time()
             job.proc = None
 
-    threading.Thread(target=runner, name=f"site-studio-import-{job.id}", daemon=True).start()
+    _thread(runner, name=f"site-studio-import-{job.id}").start()
     return job.public()
 
 
@@ -5911,7 +5912,7 @@ def newsite_create(body: dict = Body(...)):
             job.ended = time.time()
             job.proc = None
 
-    threading.Thread(target=runner, name=f"site-studio-newsite-{job.id}", daemon=True).start()
+    _thread(runner, name=f"site-studio-newsite-{job.id}").start()
     return job.public()
 
 
@@ -6327,7 +6328,7 @@ def _ask_agent(agent: str, prompt: str, photos: list, job: Job | None = None, ti
         except (OSError, ValueError) as ex:
             box["error"] = ex
 
-    th = threading.Thread(target=fetch, daemon=True)
+    th = _thread(fetch)
     th.start()
     deadline = time.monotonic() + timeout
     while th.is_alive():
@@ -6714,7 +6715,7 @@ def screenshots(body: dict = Body(...)):
             job.ended = time.time()
             job.proc = None
 
-    threading.Thread(target=runner, name=f"site-studio-shots-{job.id}", daemon=True).start()
+    _thread(runner, name=f"site-studio-shots-{job.id}").start()
     return job.public()
 
 
@@ -6951,7 +6952,7 @@ def _within(fn, seconds: float, abort, why: str):
             box["v"] = fn()
         except BaseException as e:  # reported to the caller below
             box["e"] = e
-    t = threading.Thread(target=run, daemon=True)
+    t = _thread(run)
     t.start()
     t.join(seconds)
     if t.is_alive():
@@ -9953,7 +9954,7 @@ def _health_run(p: dict, target: dict, auto: bool = False) -> dict:
         except Exception as e:  # noqa: BLE001
             psi_box["r"] = ({"group": "speed", "level": "info", "title": "Google's speed score could not be read",
                              "detail": f"Google's PageSpeed test failed ({type(e).__name__}).", "transient": True}, None)
-    psi_thread = threading.Thread(target=_psi_job, daemon=True, name="site-health-psi")
+    psi_thread = _thread(_psi_job, name="site-health-psi")
     psi_thread.start()            # Google's speed test runs while the site is checked (it is Google's servers, not this PC)
     args = [NODE, str(TOOLS / "sitehealth.mjs"), target["url"]] + (["--gentle"] if gentle else [])
     proc = subprocess.Popen(args, cwd=str(TOOLS), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
@@ -12080,6 +12081,13 @@ class _NotSignedIn(Exception):
     pass
 
 
+
+def _thread(target, *args, name: str | None = None) -> threading.Thread:
+    """A daemon thread that keeps the starting request's context. Hermes hands a plugin its keys (and the profile)
+    only inside the request's scope, a context variable a plain new thread would not have (UnscopedSecretError)."""
+    ctx = contextvars.copy_context()
+    return threading.Thread(target=ctx.run, args=(target, *args), daemon=True, name=name)
+
 def _secret(name: str) -> str:
     """A secret Hermes holds for Site Studio (the owner sets it in Desktop → Plugins → Site Studio, or with
     `hermes config set NAME value`); '' when it is genuinely not set. A Hermes process that cannot tell which profile's
@@ -12671,7 +12679,7 @@ def _gbp_reviews_auto(p: dict) -> None:
         except Exception:  # noqa: BLE001  (the panel shows the error when the owner reads them)
             pass
 
-    threading.Thread(target=go, daemon=True).start()
+    _thread(go).start()
 
 
 @router.post("/gbp/google/reviews")
@@ -12866,7 +12874,7 @@ def _health_after_golive(p: dict) -> bool:
             pass
         finally:
             _health_release(claim)
-    threading.Thread(target=go, daemon=True, name=f"health-after-golive-{p['id']}").start()
+    _thread(go, name=f"health-after-golive-{p['id']}").start()
     return True
 
 
@@ -13159,7 +13167,7 @@ def _recheck_start(p: dict, why: str, before: dict | None = None, job=None) -> b
                     st.update({"running": False, "last": time.time(), "error": errors.get("seo")})
                     return
                 (cur_why, cur_before, cur_job), st["why"] = q, q[0]
-    threading.Thread(target=go, daemon=True, name=f"recheck-{pid}").start()
+    _thread(go, name=f"recheck-{pid}").start()
     return True
 
 

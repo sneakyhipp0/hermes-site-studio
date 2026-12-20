@@ -27,6 +27,26 @@ else:                                                                    # <home
     HOME = HERE.parents[1]
     PLUGIN = HOME / "plugins" / "site-studio"
 os.environ.setdefault("HERMES_HOME", str(HOME))
+
+
+def _install_key_scope() -> None:
+    """The scheduler hands scripts an environment without the profile's .env keys, so Site Studio's keys (PageSpeed,
+    Places, Cloudflare, the Google client) would read as "not set". Load them the way Hermes' own cron jobs do:
+    the profile's secret scope, built from $HERMES_HOME."""
+    repo = str(HOME / "hermes-agent")    # Hermes' own modules (agent, hermes_scope); a bare script may not have them
+    if (HOME / "hermes-agent").is_dir() and repo not in sys.path:
+        sys.path.append(repo)
+    try:
+        from agent.secret_scope import build_profile_secret_scope, set_secret_scope
+    except ImportError:
+        return
+    try:
+        set_secret_scope(build_profile_secret_scope(HOME), profile_home=str(HOME))
+    except Exception:  # noqa: BLE001  (no keys: the checks that need one say so)
+        pass
+
+
+_install_key_scope()
 # The scheduler reads this script's output as UTF-8; Windows' default would crash on "→" in a finding.
 for _s in (sys.stdout, sys.stderr):
     try:
