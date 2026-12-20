@@ -9166,6 +9166,114 @@ def _health_google(p: dict) -> list[dict]:
     return out
 
 
+_PSI_API = "https://www.googleapis.com/pagespeedonline/v5/runPagespeed"
+_PSI_EVERY = 6.5 * 86400   # the daily check asks Google about once a week per site; a press always asks now
+_PSI_FIELD = (("LARGEST_CONTENTFUL_PAINT_MS", "main content shows", lambda v: f"{v / 1000:.1f} s"),
+              ("INTERACTION_TO_NEXT_PAINT", "responds to a tap", lambda v: f"{int(v)} ms"),
+              ("CUMULATIVE_LAYOUT_SHIFT_SCORE", "layout jumps", lambda v: f"{v / 100:.2f}"))
+
+
+def _psi_key() -> str:
+    """The PageSpeed key (setting pagespeed_key), else the Places key: one Google key with both APIs switched on.
+    '' when neither is set; raises HTTPException when Hermes cannot read Site Studio's keys at all."""
+    for name in ("SITE_STUDIO_PAGESPEED_KEY", "SITE_STUDIO_PLACES_KEY"):
+        v = _secret(name)
+        if v:
+            return v
+    return ""
+
+
+def _psi_read(url: str, key: str) -> dict:
+    """Google's PageSpeed Insights for one page on a phone: {"score", "field", "top"}; raises HTTPException with a
+    plain message. The key goes only to Google and is never shown or logged."""
+    q = urllib.parse.urlencode({"url": url, "strategy": "mobile", "category": "performance", "key": key})
+    req = urllib.request.Request(f"{_PSI_API}?{q}", headers={"User-Agent": "SiteStudio/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            data = json.loads(r.read(20_000_000) or b"{}")
+    except urllib.error.HTTPError as e:
+        try:
+            msg = str((json.loads(e.read(100_000) or b"{}").get("error") or {}).get("message") or "").lower()
+        except Exception:  # noqa: BLE001  (a broken or slow error body: the status code still says enough)
+            msg = ""
+        if e.code in (400, 403) and ("has not been used" in msg or "is disabled" in msg):
+            raise HTTPException(409, "The PageSpeed Insights API is switched off for the key's Google project. Switch on "
+                                     "\"PageSpeed Insights API\" in that project, wait a minute, then check again.") from None
+        if e.code == 403 or (e.code == 400 and ("api key" in msg or "not valid" in msg or "blocked" in msg or "restricted" in msg)):
+            raise HTTPException(409, "Google did not accept the key for PageSpeed (it may be limited to other APIs). Allow "
+                                     "PageSpeed Insights on it, or add a PageSpeed key in Site Studio's settings.") from None
+        if e.code == 429:
+            raise HTTPException(429, "Google's PageSpeed limit was reached for now. It is tried again at the next check.") from None
+        if e.code == 400 and ("lighthouse" in msg or "unable to" in msg or "failed" in msg):
+            raise HTTPException(502, "Google could not load the page for its speed test this time. It is tried again at the next check.") from None
+        raise HTTPException(502, f"Google's PageSpeed test answered with an error ({e.code}). It is tried again at the next check.") from None
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+        raise HTTPException(502, "Google's PageSpeed test did not answer. It is tried again at the next check.") from None
+    lh = data.get("lighthouseResult") if isinstance(data, dict) else None
+    perf = ((((lh or {}).get("categories") or {}).get("performance") or {}).get("score")) if isinstance(lh, dict) else None
+    if not isinstance(perf, (int, float)) or isinstance(perf, bool):
+        raise HTTPException(502, "Google's PageSpeed test gave no score for the page this time. It is tried again at the next check.")
+    field = {}
+    le = data.get("loadingExperience") if isinstance(data.get("loadingExperience"), dict) else {}
+    if not le.get("metrics") and isinstance(data.get("originLoadingExperience"), dict):
+        le = data["originLoadingExperience"]
+    for key, _label, _fmt in _PSI_FIELD:
+        m = (le.get("metrics") or {}).get(key) if isinstance(le.get("metrics"), dict) else None
+        if isinstance(m, dict) and isinstance(m.get("percentile"), (int, float)):
+            field[key] = {"value": m["percentile"], "category": str(m.get("category") or "")}
+    if field:
+        field["overall"] = str(le.get("overall_category") or "")
+    top = []
+    for a in ((lh.get("audits") or {}).values() if isinstance(lh.get("audits"), dict) else []):
+        d = a.get("details") if isinstance(a, dict) and isinstance(a.get("details"), dict) else {}
+        sc = a.get("score") if isinstance(a, dict) else None
+        if d.get("type") != "opportunity" or not isinstance(sc, (int, float)) or sc >= 0.9:
+            continue
+        saved = d.get("overallSavingsMs") if isinstance(d.get("overallSavingsMs"), (int, float)) else 0
+        top.append((saved, _gbp_text(a.get("title"), 120), _gbp_text(a.get("displayValue"), 80)))
+    top.sort(key=lambda t: -t[0])
+    return {"score": round(float(perf) * 100), "field": field,
+            "top": [f"{t}{' (' + dv + ')' if dv else ''}" for _ms, t, dv in top[:3] if t]}
+
+
+def _health_psi(p: dict, target: dict, auto: bool) -> tuple[dict | None, dict | None]:
+    """(finding, what to save) for Google's phone speed score of the site's home page. The daily check reuses a result
+    under a week old; a press always asks Google again."""
+    saved = (_read_json(_health_file(p), {}).get("psi") or {})
+    try:
+        key = _psi_key()
+    except HTTPException as e:
+        return ({"group": "speed", "level": "info", "title": "Google's speed score could not be read", "detail": str(e.detail),
+                 "transient": True}, None)
+    if not key:     # not titled "speed score": an "off" switch must never read as yesterday's low score being fixed
+        return ({"group": "speed", "level": "info", "title": "Google's speed test is off", "transient": True, "noAsk": True,
+                 "detail": "Add a Google API key with the PageSpeed Insights API switched on (Desktop → Plugins → Site Studio → "
+                           "Settings → PageSpeed key) to see Google's phone speed score here."}, None)
+    if auto and saved.get("url") == target["url"] and time.time() - float(saved.get("at") or 0) < _PSI_EVERY and saved.get("score") is not None:
+        res = saved
+    else:
+        try:
+            res = {**_psi_read(target["url"], key), "at": time.time(), "url": target["url"]}
+        except HTTPException as e:
+            return ({"group": "speed", "level": "info", "title": "Google's speed score could not be read", "detail": str(e.detail),
+                     "transient": True}, None)
+        except Exception as e:  # noqa: BLE001  (anything else: never fails the health check; no key in this text)
+            return ({"group": "speed", "level": "info", "title": "Google's speed score could not be read",
+                     "detail": f"Google's PageSpeed test failed ({type(e).__name__}). It is tried again at the next check.",
+                     "transient": True}, None)
+    score = int(res["score"])
+    level = "ok" if score >= 90 else "warn" if score >= 50 else "bad"
+    fld = res.get("field") or {}
+    parts = [f"{lbl} {fmt(fld[k]['value'])}" for k, lbl, fmt in _PSI_FIELD if isinstance(fld.get(k), dict)]
+    real = ((f"Real visitors (Chrome, last 28 days): {fld.get('overall', '').replace('_', ' ').lower() or 'measured'}: "
+             + ", ".join(parts) + ".") if parts else "Not enough real visitors yet for Google's real-visitor numbers.")
+    when = time.strftime("%Y-%m-%d", time.localtime(float(res.get("at") or time.time())))
+    f = {"group": "speed", "level": level, "title": f"Google's speed score on a phone: {score}/100",
+         "detail": f"{real} Measured by Google's PageSpeed test {when} (90 and up is good).",
+         "items": list(res.get("top") or []) if level != "ok" else []}
+    return f, (res if res is not saved else None)
+
+
 def _health_publish(p: dict) -> dict | None:
     """The last publish to the live site on Vercel, as a finding (None when Studio does not publish it)."""
     proj = (_gitpub(p) or {}).get("vercelProject")
@@ -9508,6 +9616,11 @@ _HEALTH_ASKS = {
                       "otherwise ask me first. Take any of them out of the sitemap."),
     "mixed": ("These files load without the padlock (an http:// address), so browsers may block them or call the page not fully secure.",
               "Change each address to https://, or use the site's own copy of the file if it has one."),
+    "psi": ("Google's PageSpeed test says the home page is slow on phones.",
+            "Work through Google's suggestions below where they are in this site's own code: resize and compress large "
+            "pictures (with width and height set), load scripts that the first screen does not need later, and stop "
+            "parts of the page from jumping as it loads. Keep the page looking and reading the same. If a suggestion is "
+            "about a third-party service (analytics, chat, fonts from elsewhere), tell me instead of removing it."),
     "weight": ("This site's pages are heavy to download on a phone.",
                "Make the listed files smaller without changing how the site looks: resize and compress large pictures (using next/image "
                "where the site already does) and load heavy extras only when needed. Do not remove any content."),
@@ -9832,6 +9945,16 @@ def _health_run(p: dict, target: dict, auto: bool = False) -> dict:
     host = _health_host(target["url"])
     # gentle for a server project, and for ANY project whose address is a protected server site
     gentle = _is_remote(p) or host in set(filter(None, protected.split(",")))
+    psi_box: dict = {}
+
+    def _psi_job() -> None:
+        try:
+            psi_box["r"] = _health_psi(p, target, auto)
+        except Exception as e:  # noqa: BLE001
+            psi_box["r"] = ({"group": "speed", "level": "info", "title": "Google's speed score could not be read",
+                             "detail": f"Google's PageSpeed test failed ({type(e).__name__}).", "transient": True}, None)
+    psi_thread = threading.Thread(target=_psi_job, daemon=True, name="site-health-psi")
+    psi_thread.start()            # Google's speed test runs while the site is checked (it is Google's servers, not this PC)
     args = [NODE, str(TOOLS / "sitehealth.mjs"), target["url"]] + (["--gentle"] if gentle else [])
     proc = subprocess.Popen(args, cwd=str(TOOLS), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
                             errors="replace", env=_clean_env({"STUDIO_PROTECTED_HOSTS": protected, "STUDIO_EXPECT_PAGES": json.dumps(_health_expected_pages(p))}),
@@ -9862,6 +9985,13 @@ def _health_run(p: dict, target: dict, auto: bool = False) -> dict:
         except HTTPException:
             pass
     found.extend(_health_seo(p, target, out.get("seo")))  # after the form's settings: it reads whether the site is marked live
+    psi_thread.join(timeout=150)
+    psi_f, psi_new = psi_box.get("r") or ({"group": "speed", "level": "info", "title": "Google's speed score could not be read",
+                                           "detail": "Google's PageSpeed test took too long. It is tried again at the next check.",
+                                           "transient": True}, None)
+    if psi_f:
+        found.append(psi_f)
+    psi_score = int(psi_f["title"].rsplit(" ", 1)[-1].split("/")[0]) if psi_f and psi_f["level"] in ("ok", "warn", "bad") else None
     pub = _health_publish(p)
     if pub:
         found.append(pub)
@@ -9872,15 +10002,17 @@ def _health_run(p: dict, target: dict, auto: bool = False) -> dict:
     # each live page's Google title and description, for Search Console's suggestions (which words a page lacks)
     seo_pages = [{k: str(x.get(k) or "")[:300] for k in ("path", "title", "description")}
                  for x in ((out.get("seo") or {}).get("pages") or [])[:80] if isinstance(x, dict) and isinstance(x.get("path"), str)]
-    last = {"at": time.time(), "url": target["url"], "label": target["label"], "pages": out.get("pages"), "speed": out.get("speed"), "weightMb": out.get("weightMb"), "partial": out.get("partial"),
+    last = {"at": time.time(), "url": target["url"], "label": target["label"], "pages": out.get("pages"), "speed": psi_score, "weightMb": out.get("weightMb"), "partial": out.get("partial"),
             "unsure": out.get("unsure"), "refused": out.get("refused"), "finalHost": out.get("finalHost"), "otherSite": bool(out.get("otherSite")), "auto": auto, "findings": found,
             "seoPages": seo_pages}
     allf = [*found, *_health_live(p)]
     with _health_tx(p):
         saved = _read_json(_health_file(p), {})
         saved["history"] = (saved.get("history") or [])[-59:] + [{"at": last["at"], "url": target["url"], "auto": auto, "bad": sum(f.get("level") == "bad" for f in allf),
-                                                                  "warn": sum(f.get("level") == "warn" for f in allf), "speed": out.get("speed")}]
+                                                                  "warn": sum(f.get("level") == "warn" for f in allf), "speed": psi_score}]
         saved["last"] = last
+        if psi_new:
+            saved["psi"] = psi_new
         _write_json(_health_file(p), saved)
     return last
 

@@ -1,5 +1,5 @@
 name: site-studio
-version: 1.1.1
+version: 1.2.0
 kind: general
 description: Site Studio - live website preview with a design agent beside it, plus checks, publishing and Google tools (Hermes Desktop page)
 author: sneakyhipp0
@@ -70,6 +70,13 @@ config_schema:
     env: SITE_STUDIO_PLACES_KEY
     label: Google Places API key (optional)
     description: For looking a business up on Google Maps when you do not manage its Business Profile.
+  pagespeed_key:
+    type: secret
+    env: SITE_STUDIO_PAGESPEED_KEY
+    label: Google PageSpeed key (optional)
+    description: >-
+      A Google API key with the PageSpeed Insights API switched on, for Site Health's phone speed score. Empty: Site
+      Studio tries the Places key (one key can have both APIs).
   cloudflare_token:
     type: secret
     env: SITE_STUDIO_CLOUDFLARE_TOKEN

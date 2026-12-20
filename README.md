@@ -14,7 +14,7 @@ agent beside it, plus the checks, publishing and Google tools a site needs after
   asked, never invented.
 - **Publishing**: connect a site to GitHub and Vercel, publish a private preview, then go live; roll back if needed.
   A WordPress site on your own server can be edited over SSH, with backups before every change.
-- **Site Health**: is the site up, secure, fast, linked and indexed; every fixable problem gets a fix button that
+- **Site Health**: is the site up, secure, fast (including Google's PageSpeed phone score, with an optional key), linked and indexed; every fixable problem gets a fix button that
   fills the editor with the request (and "Fix all"). An optional daily check runs it for every published site.
 - **Google**: Search Console suggestions, your Google Business Profile compared with the site (name, phone, hours),
   reviews with drafted replies, profile numbers, and a helper that asks a client for access to their profile.
@@ -102,7 +102,7 @@ So you know before installing:
 - **Long-running processes:** a dev server and a small preview proxy per open site, on `127.0.0.1`; they stop when
   you stop the preview or close Hermes.
 - **Network:** the sites you work on and their live addresses (checks read public pages one at a time and never
-  open `.php` addresses); Google (Business Profile, Search Console, Site Verification, Places, Gmail when you press Send);
+  open `.php` addresses); Google (Business Profile, Search Console, Site Verification, Places, PageSpeed Insights when a key is set, Gmail when you press Send);
   GitHub and Vercel (when you connect or publish); Cloudflare (when you move DNS); Resend (when you set up a
   contact form); the reference websites you ask it to measure; your own model server if you set one up.
 - **Stored credentials:** none of its own. Your Google sign-in is held by Hermes (`hermes auth`); the Google client,
