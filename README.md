@@ -22,6 +22,14 @@ agent beside it, plus the checks, publishing and Google tools a site needs after
 
 Nothing goes live, posts to Google or sends email without your press.
 
+![The site editor: pick an element, say what to change](docs/screenshots/site-editor.png)
+
+| Site Health | Google Business Profile |
+|---|---|
+| ![Site Health](docs/screenshots/site-health.png) | ![Business Profile compared with the site](docs/screenshots/business-profile.png) |
+
+![Next for this site](docs/screenshots/next-card.png)
+
 ## Requirements
 
 - Hermes Agent **1.0.3 or newer** with Hermes Desktop, on **Windows** (macOS and Linux are not supported yet: secrets
@@ -94,7 +102,7 @@ So you know before installing:
 - **Long-running processes:** a dev server and a small preview proxy per open site, on `127.0.0.1`; they stop when
   you stop the preview or close Hermes.
 - **Network:** the sites you work on and their live addresses (checks read public pages one at a time and never
-  open `.php` addresses); Google (Business Profile, Search Console, Places, PageSpeed, Gmail when you press Send);
+  open `.php` addresses); Google (Business Profile, Search Console, Site Verification, Places, Gmail when you press Send);
   GitHub and Vercel (when you connect or publish); Cloudflare (when you move DNS); Resend (when you set up a
   contact form); the reference websites you ask it to measure; your own model server if you set one up.
 - **Stored credentials:** none of its own. Your Google sign-in is held by Hermes (`hermes auth`); the Google client,
