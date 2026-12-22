@@ -1780,7 +1780,7 @@ function NewSiteDialog({ ctx, agent, open, onClose, onMade }) {
 
   return jsxs(Fragment, { children: [jsx(BrandDialog, { ctx, open: brandOpen, initialName: a.name || '', onClose: () => setBrandOpen(false),
     onSaved: rec => { setA(x => ({ ...x, social: rec.social, ...(rec.domain && !x.domain ? { domain: rec.domain } : {}) })); setBrandOpen(false) } }),
-  return jsx(Dialog, { open, onOpenChange: o => { if (!o && !making && !busy) onClose() }, children:
+    jsx(Dialog, { open, onOpenChange: o => { if (!o && !making && !busy) onClose() }, children:
     jsxs(DialogContent, { style: { maxWidth: '40rem', maxHeight: '90vh', overflowY: 'auto' }, children: [
       jsxs(DialogHeader, { children: [
         jsx(DialogTitle, { children: 'New site' }),
