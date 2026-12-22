@@ -23,12 +23,15 @@ agent beside it, plus the checks, publishing and Google tools a site needs after
   to new Google reviews, Google posts for a site's specials, seasonal blog posts and social posts each arrive as a
   card with Publish / Approve, Edit (reply to the card with a change) and Skip.
 - **Visitors and calls**: Vercel Web Analytics (no cookies) week by week, with contact forms sent and phone taps,
-  beside Google clicks; on the 1st a one-page client report is written and sent to you to read.
+  beside Google clicks; on the 1st a one-page client report is written and sent to you to read. Setup is in the panel:
+  one press switches Web Analytics on for the site's Vercel project, one press publishes the counting code.
 - **Social posting**: Facebook, Instagram and the Google Business Profile. Next month's posts are drafted in the first
   week of the month in a rotating mix, with branded pictures or the site's own photos; only posts you approve go out,
   at their time. Optional trend suggestions expire after 48 hours. A guided Meta setup connects the accounts.
-- **Brand name search**: a name's spellings on ten networks and its domains with prices, in one go; buy the domain
-  (your press, exact price) and open each sign-up page with the name ready.
+- **Brand name search**: a name's spellings on Gmail, YouTube, Facebook, Instagram, TikTok and six more networks,
+  and its domains with prices, in one go (networks that hide profiles from tools get a Look button and your Free or
+  Taken). Buy the domain (your press, exact price), then a **Quick fill kit** walks through each sign-up with the
+  username, display name, bios sized for each network, the Gmail address and a profile picture ready to copy.
 - **Up-checks**: every published site's home and contact pages are checked hourly, and its contact form's email login
   daily (without sending anything).
 

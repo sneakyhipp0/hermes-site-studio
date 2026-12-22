@@ -11005,7 +11005,52 @@ def _traffic_view(p: dict) -> dict:
     reports = sorted((f.stem for f in _reports_dir(p).glob("*.md") if re.fullmatch(r"\d{4}-\d{2}", f.stem)), reverse=True) if _reports_dir(p).is_dir() else []
     return {"ready": bool(_traffic_site(p)), "at": saved.get("at"), "weeks": weeks, "clicksError": saved.get("clicksError"),
             "counted": counted, "busy": p["id"] in _TRAFFIC_BUSY, "error": saved.get("error"), "dash": _vc_dash(p),
-            "reports": reports[:24], "lastMonth": _report_last_month(time.time())}
+            "reports": reports[:24], "lastMonth": _report_last_month(time.time()), "setup": _traffic_setup(p, saved, counted)}
+
+
+def _traffic_code(p: dict) -> tuple[bool, bool]:
+    """(the site's folder has the counting code, the live branch has it): @vercel/analytics in package.json."""
+    cfg = _gitpub(p) or {}
+    here = '"@vercel/analytics"' in ((Path(p["path"]) / "package.json").read_text(encoding="utf-8", errors="ignore")
+                                    if (Path(p["path"]) / "package.json").is_file() else "")
+    live = '"@vercel/analytics"' in _git(p, "show", f"origin/{cfg.get('branch', 'main')}:package.json", check=False)
+    return here, live
+
+
+def _traffic_setup(p: dict, saved: dict, counted: bool) -> dict | None:
+    """The three setup steps and where each stands: switch on Web Analytics, publish the counting code, first visits."""
+    if not _traffic_site(p):
+        return None
+    try:
+        here, live = _traffic_code(p)
+    except (OSError, HTTPException):
+        here, live = False, False
+    on = saved.get("analyticsOn") or {}
+    return {"analyticsOn": bool(on.get("value")) or counted, "analyticsAt": on.get("at"), "codeInFolder": here, "codeLive": live,
+            "counted": counted, "publishing": bool(_active.get(p["id"]) and (_jobs.get(_active[p["id"]]) or None) is not None
+                                                   and _jobs[_active[p["id"]]].status == "running"),
+            "uncommitted": bool(_uncommitted(p)) if not live else False}
+
+
+@router.post("/traffic/enable")
+def traffic_enable(body: dict = Body(...)):
+    """Switches on Vercel Web Analytics for this site's Vercel project (the owner pressed it, having seen the cost note)."""
+    p = _project(body.get("project", ""))
+    if not _traffic_site(p):
+        raise HTTPException(409, "This site is not published to Vercel from Studio.")
+    if body.get("confirm") is not True:
+        raise HTTPException(400, "Press the button to confirm.")
+    proj_id = str(_read_json(Path(p["path"]) / ".vercel" / "project.json", {}).get("projectId") or "")
+    if not re.fullmatch(r"prj_[A-Za-z0-9]{10,60}", proj_id):
+        raise HTTPException(409, "Studio cannot find this site's Vercel project here (.vercel/project.json). Use the link to Vercel instead.")
+    ok, data = _vc_api(p, f"/web/insights/toggle?projectId={proj_id}", "POST", {"value": True}, timeout=90)
+    if not ok or not (isinstance(data, dict) and data.get("value") is True):
+        why = (data.get("error") or {}).get("message") if isinstance(data, dict) and isinstance(data.get("error"), dict) else ""
+        raise HTTPException(502, "Vercel did not switch Web Analytics on" + (f" ({why})" if why else "") + ". Use the link to turn it on in Vercel.")
+    saved = _read_json(_traffic_file(p), {})
+    saved["analyticsOn"] = {"value": True, "at": time.time()}
+    _write_json(_traffic_file(p), saved)
+    return _traffic_view(p)
 
 
 def _traffic_refresh_bg(p: dict) -> bool:
@@ -12899,15 +12944,18 @@ def _chk_bluesky(h: str) -> str:
     return "taken" if code == 200 else "free" if code == 400 and "Unable to resolve" in body else "check"
 
 
-# id, label, rule (regex on the handle), profile address, sign-up address, checker (None: needs a look), note
+# id, label, rule (regex on the handle), profile address, sign-up address, checker (None: needs a look), note. The first five
+# are the core networks the brand search and the Quick fill kit lead with.
 _BRAND_NETS = [
-    ("instagram", "Instagram", _BRAND_IG, "https://www.instagram.com/{h}/", "https://www.instagram.com/accounts/emailsignup/", None,
-     "Instagram hides profiles from tools: open the link; \"Sorry, this page isn't available\" means it is free."),
-    ("facebook", "Facebook Page", r"^[a-z0-9.]{5,50}$", "https://www.facebook.com/{h}", "https://www.facebook.com/pages/create/", None,
-     "Make the Page first, then set its username in the Page's settings."),
-    ("tiktok", "TikTok", r"^(?!.*\.$)[a-z0-9._]{2,24}$", "https://www.tiktok.com/@{h}", "https://www.tiktok.com/signup", _chk_tiktok, ""),
+    ("gmail", "Gmail", r"^(?=.{6,30}$)[a-z0-9]+(?:\.[a-z0-9]+)*$", "https://accounts.google.com/signup", "https://accounts.google.com/signup", None,
+     "Google only tells inside its sign-up form: open it and type the name; it answers at once. Make it first: it is the email for the others and the YouTube login."),
     ("youtube", "YouTube", r"^[a-z0-9._-]{3,30}$", "https://www.youtube.com/@{h}", "https://www.youtube.com/handle",
      lambda h: _chk_status(f"https://www.youtube.com/@{h}"), "Make the channel, then choose the handle at youtube.com/handle."),
+    ("facebook", "Facebook Page", r"^[a-z0-9.]{5,50}$", "https://www.facebook.com/{h}", "https://www.facebook.com/pages/create/", None,
+     "Make the Page first, then set its username in the Page's settings."),
+    ("instagram", "Instagram", _BRAND_IG, "https://www.instagram.com/{h}/", "https://www.instagram.com/accounts/emailsignup/", None,
+     "Instagram hides profiles from tools: open the link; \"Sorry, this page isn't available\" means it is free."),
+    ("tiktok", "TikTok", r"^(?!.*\.$)[a-z0-9._]{2,24}$", "https://www.tiktok.com/@{h}", "https://www.tiktok.com/signup", _chk_tiktok, ""),
     ("x", "X (Twitter)", r"^[a-z0-9_]{4,15}$", "https://x.com/{h}", "https://x.com/i/flow/signup", None, "X needs a look: open the link."),
     ("pinterest", "Pinterest", r"^[a-z0-9_]{3,30}$", "https://www.pinterest.com/{h}/", "https://www.pinterest.com/business/create/", _chk_pinterest, ""),
     ("threads", "Threads", _BRAND_IG, "https://www.threads.net/@{h}", "https://www.threads.net/login", None, "Threads uses the Instagram name: secure Instagram first."),
@@ -12917,6 +12965,7 @@ _BRAND_NETS = [
     ("github", "GitHub", r"^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$", "https://github.com/{h}", "https://github.com/signup",
      lambda h: _chk_status(f"https://api.github.com/users/{h}"), "Optional: some brands keep it for their website code."),
 ]
+_BRAND_CORE = ("gmail", "youtube", "facebook", "instagram", "tiktok")
 
 
 def _brand_words(name: str) -> list[str]:
@@ -13100,6 +13149,72 @@ def brand_buy(body: dict = Body(...)):
     return {"bought": d, "amount": float(amount), "order": res}
 
 
+def _brand_logo(p: dict | None) -> str | None:
+    """The site's logo file, for the profile picture: the starter's business.logo, else a public/images file named like a logo."""
+    if not p:
+        return None
+    root = Path(p["path"])
+    c = _blog_content(p) or {}
+    logo = str((c.get("business") or {}).get("logo") or "")
+    if logo.startswith("/") and (root / "public" / logo.lstrip("/")).is_file():
+        return str(root / "public" / logo.lstrip("/"))
+    pics = sorted((root / "public" / "images").glob("*logo*")) if (root / "public" / "images").is_dir() else []
+    pics = [x for x in pics if x.suffix.lower() in (".png", ".svg", ".webp", ".jpg", ".jpeg")]
+    return str(pics[0]) if pics else None
+
+
+@router.post("/brand/kit")
+def brand_kit(body: dict = Body(...)):
+    """The Quick fill kit for signing up: profile texts sized for each network (Claude, from the facts given only) and a
+    square profile picture. Nothing is sent anywhere."""
+    import base64 as _b64
+    name = " ".join(str(body.get("name") or "").split())[:80]
+    h = re.sub(r"[^a-z0-9._-]", "", str(body.get("handle") or "").lower())[:30]
+    if not name or not h:
+        raise HTTPException(400, "Check a name and pick a username first.")
+    pid = str(body.get("project") or "")
+    p = _project(pid) if pid else None
+    facts = _social_facts(p)[:6000] if p else ""
+    extra = {k: " ".join(str(body.get(k) or "").split())[:200] for k in ("trade", "city", "website", "phone")}
+    website = extra["website"] or ((_gitpub(p) or {}).get("liveUrl") if p else "") or ""
+    prompt = (
+        f"Write the profile texts for a local business signing up on social networks. Business name: {name}.\n"
+        + "".join(f"{k.title()}: {v}\n" for k, v in extra.items() if v)
+        + (f"Facts about the business:\n<<<\n{facts}\n>>>\n" if facts else "")
+        + "Rules: plain friendly words; use only the facts given (never invent years, awards, guarantees, prices or claims); "
+        "no hashtags; at most one emoji in each bio.\n"
+        "Reply with JSON only: {\"displayName\": \"the name as shown on profiles (up to 30 characters)\", "
+        "\"bio150\": \"Instagram bio, up to 150 characters\", \"bio80\": \"TikTok bio, up to 80 characters\", "
+        "\"about255\": \"Facebook Page 'about', up to 255 characters\", \"description\": \"YouTube channel description, 2-3 sentences\", "
+        "\"category\": \"the Facebook Page category, like 'Plumbing service' or 'Air conditioning contractor'\"}"
+    )
+    got = _social_post_json(_ask_agent("claude", prompt, [], None, timeout=240))
+    got = got if isinstance(got, dict) else {}
+    clip = lambda k, n: " ".join(str(got.get(k) or "").split())[:n]
+    kit = {"name": name, "handle": h, "displayName": clip("displayName", 30) or name[:30], "bio150": clip("bio150", 150), "bio80": clip("bio80", 80),
+           "about255": clip("about255", 255), "description": clip("description", 1000), "category": clip("category", 60),
+           "website": website, "email": f"{h.replace('_', '').replace('-', '')}@gmail.com", "phone": extra["phone"]}
+    # the profile picture (PNG, so it can go on the clipboard)
+    _BRAND_DIR.mkdir(parents=True, exist_ok=True)
+    out = _BRAND_DIR / f"profile-{_slug(name) or h}.png"
+    spec = _BRAND_DIR / f"profile-{_slug(name) or h}.json"
+    card = {"kind": "profile", "name": name, "colors": _social_colors(p) if p else {}}
+    logo = _brand_logo(p)
+    if logo:
+        card["logo"] = logo
+    _write_json(spec, card)
+    try:
+        r = subprocess.run([NODE, str(TOOLS / "socialcard.mjs"), str(spec), str(out)], cwd=str(TOOLS), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=120, env=_clean_env(), creationflags=NO_WINDOW) if NODE else None
+    finally:
+        spec.unlink(missing_ok=True)
+    if r is not None and r.returncode == 0 and out.is_file():
+        kit["picture"] = "data:image/png;base64," + _b64.b64encode(out.read_bytes()).decode("ascii")
+        kit["pictureFile"] = str(out)
+        kit["pictureFrom"] = "logo" if logo else "initials"
+    return kit
+
+
 @router.post("/brand/save")
 def brand_save(body: dict = Body(...)):
     """Keeps the chosen name: the profile addresses of the networks the owner secured, and the domain. For a site made from
@@ -13109,7 +13224,7 @@ def brand_save(body: dict = Body(...)):
     if not h or not nets:
         raise HTTPException(400, "Pick the name and tick the networks you secured.")
     prof = {n[0]: n[3].format(h=h) for n in _BRAND_NETS}
-    social = {n: prof[n] for n in nets if n in prof and n != "github"}
+    social = {n: prof[n] for n in nets if n in prof and n not in ("github", "gmail")}
     rec = {"name": " ".join(str(body.get("name") or "").split())[:80], "handle": h, "social": social,
            "domain": str(body.get("domain") or "")[:80] or None, "at": time.time()}
     _BRAND_DIR.mkdir(parents=True, exist_ok=True)

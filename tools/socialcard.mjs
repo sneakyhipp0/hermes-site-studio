@@ -1,7 +1,8 @@
 // usage: node socialcard.mjs <card.json> <out.jpg>
 // Renders one square branded picture (1080x1080 JPEG, the format every platform takes) for a social post: the site's
 // colours, a short headline, an optional second line and the business name and phone. With "photo" (a local picture
-// file) the picture fills the square instead, with the business name and phone on a slim strip. card.json:
+// file) the picture fills the square instead, with the business name and phone on a slim strip. kind "profile" makes a
+// square profile picture (the "logo" file centred, or the name's initials). An out path ending in .png saves a PNG. card.json:
 //   { "headline", "sub", "name", "phone", "colors": { "brand", "dark", "action", "soft" }, "kind": "tip", "photo"? }
 // All text is set with textContent (never as HTML). Prints {"ok":true,"out":...} on the last line.
 import { chromium } from 'playwright';
@@ -60,7 +61,32 @@ try {
       if (t.name || t.phone) document.body.appendChild(bar);
     }, { dark: c.dark, name: String(card.name || '').slice(0, 60), phone: String(card.phone || '').slice(0, 30) });
   }
-  await page.screenshot({ path: out, type: 'jpeg', quality: 88 });
+  if (card.kind === 'profile') {   // a square profile picture: the logo on a soft background, or the initials in brand colours
+    let src = null;
+    if (card.logo) {
+      const ext = String(card.logo).split('.').pop().toLowerCase();
+      const mime = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', svg: 'image/svg+xml', avif: 'image/avif' }[ext];
+      if (mime) src = `data:${mime};base64,${fs.readFileSync(card.logo).toString('base64')}`;
+    }
+    await page.evaluate(t => {
+      document.body.innerHTML = '';
+      document.body.style.cssText = `width:1080px;height:1080px;margin:0;display:flex;align-items:center;justify-content:center;background:${t.src ? '#ffffff' : t.brand}`;
+      if (t.src) {
+        const img = document.createElement('img');
+        img.src = t.src;
+        img.style.cssText = 'width:84%;height:84%;object-fit:contain';
+        document.body.appendChild(img);
+        return img.decode().catch(() => {});
+      }
+      const d = document.createElement('div');
+      d.textContent = t.initials;
+      d.style.cssText = `font:800 380px/1 "Segoe UI",system-ui,sans-serif;color:#fff;letter-spacing:-.02em`;
+      document.body.appendChild(d);
+      return null;
+    }, { src, brand: c.brand, initials: String(card.name || '').split(/\s+/).filter(w => /[A-Za-z0-9]/.test(w[0] || '')).slice(0, 2).map(w => w[0].toUpperCase()).join('') || '★' });
+  }
+  const png = /\.png$/i.test(out);
+  await page.screenshot({ path: out, ...(png ? { type: 'png' } : { type: 'jpeg', quality: 88 }) });
   console.log(JSON.stringify({ ok: true, out }));
 } finally {
   await browser.close();
