@@ -19,8 +19,20 @@ agent beside it, plus the checks, publishing and Google tools a site needs after
 - **Google**: Search Console suggestions, your Google Business Profile compared with the site (name, phone, hours),
   reviews with drafted replies, profile numbers, and a helper that asks a client for access to their profile.
 - **Next for this site**: one card that says what to do next, so the whole routine is a few presses.
+- **Telegram approvals** (through Hermes' Telegram connection): fixes the daily site doctor prepared, drafted replies
+  to new Google reviews, Google posts for a site's specials, seasonal blog posts and social posts each arrive as a
+  card with Publish / Approve, Edit (reply to the card with a change) and Skip.
+- **Visitors and calls**: Vercel Web Analytics (no cookies) week by week, with contact forms sent and phone taps,
+  beside Google clicks; on the 1st a one-page client report is written and sent to you to read.
+- **Social posting**: Facebook, Instagram and the Google Business Profile. Next month's posts are drafted in the first
+  week of the month in a rotating mix, with branded pictures or the site's own photos; only posts you approve go out,
+  at their time. Optional trend suggestions expire after 48 hours. A guided Meta setup connects the accounts.
+- **Brand name search**: a name's spellings on ten networks and its domains with prices, in one go; buy the domain
+  (your press, exact price) and open each sign-up page with the name ready.
+- **Up-checks**: every published site's home and contact pages are checked hourly, and its contact form's email login
+  daily (without sending anything).
 
-Nothing goes live, posts to Google or sends email without your press.
+Nothing goes live, posts to Google or social media, buys anything or sends email without your press.
 
 ![The site editor: pick an element, say what to change](docs/screenshots/site-editor.png)
 
@@ -64,6 +76,8 @@ Desktop → **Plugins** → Site Studio → Settings (or `hermes plugins config 
 | `subscription_only` | Remove provider API keys from the agents' environment, so they only use your subscription logins. Off by default. |
 | `browser` | Browser for previews, checks and screenshots: `msedge` (default), `chrome` or `chromium`. |
 | `sites_folder`, `starter_folder`, `starter_repo` | Where new sites go, where the site starter lives, and where to download it from. |
+| `studio_name` | Your studio's name: client reports say they come from it. Empty leaves it out. |
+| `telegram_google`, `telegram_reports`, `blog_posts_per_month`, `social_trends` | Switch the Telegram review cards, monthly reports, blog drafts and trend suggestions on or off. |
 
 ## Google setup (optional)
 
@@ -79,11 +93,23 @@ stays under your account, and **Hermes keeps the sign-in** (Site Studio never se
 
 `hermes auth logout site-studio:google` removes the sign-in; uninstalling the plugin removes it too.
 
+## Facebook and Instagram setup (optional)
+
+Open a site's **Social** panel. Its Meta setup walks you through what Meta requires a person for (making a Meta app
+and, to post for clients, business verification and App Review), with a link to each page and a Copy button for each
+value. Studio checks the App ID and secret with Meta, runs the login when you press **Connect Facebook**, and saves
+the token with your other Hermes keys (`SITE_STUDIO_META_*`). If Meta will not send the login back to your PC, a paste
+mode asks for the address the login ended on instead.
+
 ## Daily Site Health (optional)
 
 `tools/site_health_daily.py` checks every published site and prints what changed. To run it every morning, copy it
 to `<Hermes home>\scripts\` and add a Hermes scheduled job named `[site-studio] Daily site health` that runs it (an
 agent can then be woken only when something changed). Site Health shows the job's state once it exists.
+
+For the hourly up-check, add a second job, `[site-studio] Hourly up-check`, that runs `tools/site_uptime.py` every hour
+with no agent. Telegram cards (fixes, reviews, reports, blog and social posts) go to the Telegram chat the daily job
+delivers to, so give that job a `telegram:<chat id>` delivery target.
 
 ## WordPress sites over SSH
 
@@ -100,17 +126,25 @@ So you know before installing:
   server) and the agents' CLIs: Claude Code (file edits only: read, edit, write, search; no shell), Codex and
   OpenCode. Agents work only inside the site's folder.
 - **Long-running processes:** a dev server and a small preview proxy per open site, on `127.0.0.1`; they stop when
-  you stop the preview or close Hermes.
+  you stop the preview or close Hermes. In the Hermes gateway, two background threads send the Telegram cards and post
+  approved social posts at their time. During a Meta login, a one-time listener waits on `localhost:53682` (10 minutes
+  at most).
 - **Network:** the sites you work on and their live addresses (checks read public pages one at a time and never
   open `.php` addresses); Google (Business Profile, Search Console, Site Verification, Places, PageSpeed Insights when a key is set, Gmail when you press Send);
-  GitHub and Vercel (when you connect or publish); Cloudflare (when you move DNS); Resend (when you set up a
-  contact form); the reference websites you ask it to measure; your own model server if you set one up.
+  GitHub and Vercel (when you connect or publish; Vercel also for visitor numbers, domain prices and, on your press,
+  buying a domain); Meta's Graph API (when Facebook or Instagram are connected); Google Trends' public trending feed
+  (trend suggestions); public profile pages on YouTube, TikTok, Pinterest, Bluesky and GitHub (the brand name search);
+  Telegram, through Hermes' own Telegram connection; Cloudflare (when you move DNS); Resend (when you set up a contact
+  form); the reference websites you ask it to measure; your own model server if you set one up.
 - **Stored credentials:** none of its own. Your Google sign-in is held by Hermes (`hermes auth`); the Google client,
-  Places key and Cloudflare token are Hermes secrets set in Desktop → Plugins. GitHub, Vercel and the agents use
+  Places key, Cloudflare token and the Meta app and token are Hermes secrets (set in Desktop → Plugins, or saved by
+  the Meta setup into the same place). Domain registrant details you ask it to remember stay in
+  `<Hermes home>\site-studio\brand\`. GitHub, Vercel and the agents use
   their own CLIs' logins, which Site Studio never reads.
 - **Files it writes:** inside each site's folder (edits you ask for, previews, `.studio` data) and in
   `<Hermes home>\site-studio\` (project list, history, screenshots). Commits, publishing, going live, DNS changes,
-  posting replies on Google and sending email happen only when you press their button.
+  posting replies or posts on Google, social posts, buying a domain and sending email happen only when you press
+  their button (or approve the post on Telegram).
 - **No telemetry.** Nothing is sent anywhere except the calls above.
 
 ## Development

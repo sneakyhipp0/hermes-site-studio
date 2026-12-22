@@ -777,6 +777,50 @@ function RebuildBox({ rb, mediaBase, busy, onAction, showingCopy, onShowCopy }) 
   ] })
 }
 
+// Save a section to the starter (plan phase 5): a section this site has (often one "Rebuild to match" invented) becomes a
+// new optional block for future sites. Claude works on a separate branch of the starter; the starter changes only on "Add".
+function StarterBlockBox({ ctx, pid, disabled }) {
+  const [d, setD] = useState(null)
+  const [label, setLabel] = useState('')
+  const [section, setSection] = useState('')
+  const [busy, setBusy] = useState('')
+  const [err, setErr] = useState('')
+  const [note, setNote] = useState('')
+  const alive = useRef(true)
+  useEffect(() => () => { alive.current = false }, [])
+  const load = async () => {
+    try { const r = await ctx.rest(`/starter-block?project=${encodeURIComponent(pid)}`); if (alive.current) setD(r) } catch (e) { if (alive.current) setErr(errText(e)) }
+  }
+  useEffect(() => { load() }, [pid])
+  const working = (d?.items || []).some(x => x.status === 'working')
+  useEffect(() => { if (!working) return undefined; const t = setInterval(load, 5000); return () => clearInterval(t) }, [working, pid])
+  const act = async (key, path, body, ok) => {
+    setBusy(key); setErr(''); setNote('')
+    try { const r = await ctx.rest(path, { method: 'POST', body, timeoutMs: 120000 }); if (alive.current) { if (r?.items) setD(r); else load(); if (ok) setNote(ok) } }
+    catch (e) { if (alive.current) setErr(errText(e)) } finally { if (alive.current) setBusy('') }
+  }
+  const start = () => act('start', '/starter-block/start', { project: pid, label, section },
+    'Claude is building the block on its own branch of the starter (this site\'s activity shows the progress). It takes a few minutes.').then(() => { if (alive.current) { setLabel(''); setSection('') } })
+  const off = disabled || !!busy
+  const STATUS = { working: 'Claude is working on it…', ready: 'Ready: tests pass and none of this client\'s details are in it.', failed: 'Not saved', added: 'Added to the starter', 'thrown away': 'Thrown away' }
+  if (d && !d.ready) return null
+  return jsxs('div', { className: 'mt-3 grid gap-2 rounded-lg p-3 text-xs', style: { border: '1px solid var(--ui-stroke-primary, rgba(128,128,128,.5))' }, children: [
+    jsx('span', { className: 'text-sm font-semibold', children: 'Save a section to the starter' }),
+    jsx('span', { className: 'text-(--ui-text-secondary)', children: 'Like a section on this site (for example one Rebuild to match made)? Claude turns it into an optional block for future sites, with this client\'s details taken out. The starter changes only when you press Add.' }),
+    err ? jsx('p', { className: 'text-destructive', role: 'alert', children: err }) : null,
+    note ? jsx('p', { className: 'text-(--ui-text-secondary)', role: 'status', children: note }) : null,
+    jsx('input', { className: 'rounded-md border border-(--ui-stroke-primary) bg-transparent px-2 py-1', placeholder: 'Block name, e.g. Scrolling banner', maxLength: 40, value: label, disabled: off, onChange: e => setLabel(e.target.value), 'aria-label': 'Block name' }),
+    jsx('textarea', { className: 'min-h-16 rounded-md border border-(--ui-stroke-primary) bg-transparent px-2 py-1', placeholder: 'Which section, and where it is: e.g. "the scrolling strip of services under the hero on the home page"', maxLength: 600, value: section, disabled: off, onChange: e => setSection(e.target.value), 'aria-label': 'Which section' }),
+    jsx('div', { children: jsx(Button, { size: 'sm', disabled: off || working || !label.trim() || !section.trim(), onClick: start, children: busy === 'start' ? 'Starting…' : 'Save to starter' }) }),
+    ...(d?.items || []).map(x => jsxs('div', { className: 'grid gap-1 rounded-md p-2', style: { background: 'var(--ui-bg-secondary, rgba(128,128,128,.08))' }, children: [
+      jsxs('span', { children: [jsx('span', { className: 'font-medium', children: x.label }), ` · ${STATUS[x.status] || x.status}`] }),
+      x.status === 'failed' && x.error ? jsx('span', { className: 'text-destructive', children: x.error }) : null,
+      x.status === 'ready' ? jsxs('span', { className: 'text-(--ui-text-tertiary)', children: [`Branch ${x.branch} · ${(x.files || []).length} files: `, (x.files || []).slice(0, 8).join(', '), (x.files || []).length > 8 ? '…' : ''] }) : null,
+      x.status === 'ready' ? jsxs('div', { className: 'flex gap-1.5', children: [
+        jsx(Button, { size: 'sm', disabled: off, onClick: () => act('merge', '/starter-block/merge', { id: x.id }, `Added “${x.label}” to the starter. New sites and Remix can use it; push the starter when you want it on GitHub.`), children: 'Add to the starter' }),
+        jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: () => act('discard', '/starter-block/discard', { id: x.id }, 'Thrown away.'), children: 'Throw away' })] }) : null] }, x.id))] })
+}
+
 function RemixPanel({ ctx, pid, agent, disabled, onChanged, onClose, mediaBase, showingCopy, onShowCopy }) {
   const [rb, setRb] = useState(null)
   const [rbBusy, setRbBusy] = useState('')
@@ -907,6 +951,7 @@ function RemixPanel({ ctx, pid, agent, disabled, onChanged, onClose, mediaBase, 
         showing: showing === lookKey(l), busy: busy === lookKey(l), disabled: disabled || !!busy,
         onTry: () => tryTheme(lookKey(l), l.theme) }, l.id)) })
     ]),
+    jsx(StarterBlockBox, { ctx, pid, disabled }),
     jsxs('div', { className: 'flex flex-wrap justify-end gap-2 pt-3', children: [
       jsx(Button, { size: 'sm', variant: 'ghost', disabled: !info?.current?.canUndo || !!busy || disabled, onClick: undo,
         title: 'Put back the design the site had before you started remixing', children: busy === 'undo' ? 'Undoing…' : 'Undo remix' }),
@@ -1195,10 +1240,104 @@ const logoColors = file => new Promise(res => {
   img.src = url
 })
 
+// Brand name search: a name's spellings on the major networks and its domains with prices, in one go. Studio never
+// creates accounts: Secure opens each sign-up page with the name copied, then checks again. Domains are bought only on
+// the owner's press, for the exact price shown.
+function BrandDialog({ ctx, open, initialName, project, onClose, onSaved }) {
+  const [name, setName] = useState('')
+  const [extra, setExtra] = useState('')
+  const [r, setR] = useState(null)
+  const [pick, setPick] = useState(null)
+  const [secured, setSecured] = useState({})
+  const [buy, setBuy] = useState(null)
+  const [reg, setReg] = useState({ useBilling: true, autoRenew: true, remember: true })
+  const [busy, setBusy] = useState('')
+  const [err, setErr] = useState('')
+  const [note, setNote] = useState('')
+  const [domain, setDomain] = useState('')
+  const alive = useRef(true)
+  useEffect(() => () => { alive.current = false }, [])
+  useEffect(() => { if (open) { setName(initialName || ''); setR(null); setPick(null); setSecured({}); setBuy(null); setErr(''); setNote(''); setDomain('')
+    ctx.rest('/brand/registrant').then(x => { if (alive.current && x?.registrant) setReg(g => ({ ...g, ...x.registrant })) }).catch(() => {}) } }, [open])
+  const call = async (key, path, body, timeoutMs = 120000) => {
+    setBusy(key); setErr('')
+    try { return await ctx.rest(path, { method: 'POST', body, timeoutMs }) } catch (e) { if (alive.current) setErr(errText(e)) } finally { if (alive.current) setBusy('') }
+    return null
+  }
+  const check = async () => { setNote(''); const x = await call('check', '/brand/check', { name, variants: extra.split(/[,\s]+/).filter(Boolean) }); if (x && alive.current) { setR(x); setPick(x.handles[0] || null); setSecured({}) } }
+  const recheck = async () => {
+    const x = await call('recheck', '/brand/recheck', { handle: pick.handle })
+    if (x && alive.current) { setPick(pk => ({ ...pk, nets: x.nets })); setNote('Checked again. A network that now shows "taken" is most likely the account you just made: tick it.') }
+  }
+  const copy = text => { try { navigator.clipboard.writeText(text) } catch { /* the owner can type it */ } }
+  const openSignup = n => { copy(pick.handle); ctx.os.openExternal(n.signup); setNote(`Opened ${n.label} sign-up. "${pick.handle}" is copied: paste it as the username. Come back and press Check again when done.`) }
+  const openAll = () => { copy(pick.handle); (pick.nets || []).filter(n => n.status !== 'taken' && n.status !== 'invalid' && n.id !== 'github').forEach((n, i) => setTimeout(() => ctx.os.openExternal(n.signup), i * 700)); setNote(`Opened every sign-up page that may be free. "${pick.handle}" is copied. Make each account, then press Check again.`) }
+  const doBuy = async () => {
+    const x = await call('buy', '/brand/buy', { domain: buy.domain, amount: buy.price, useBilling: !!reg.useBilling, autoRenew: !!reg.autoRenew, remember: !!reg.remember, registrant: reg }, 240000)
+    if (x && alive.current) { setNote(`Bought ${x.bought} for $${x.amount.toFixed(2)}. It is in your Vercel account; use it when the site goes live.`); setDomain(x.bought); setBuy(null) }
+  }
+  const save = async () => {
+    const x = await call('save', '/brand/save', { name, handle: pick.handle, secured: Object.keys(secured).filter(k => secured[k]), domain: domain || null, project: project || null })
+    if (x && alive.current) { onSaved?.(x); setNote(x.wroteSite ? 'Saved. The profiles are added to the site\'s footer links (publish the site to show them).' : 'Saved.'); }
+  }
+  const off = !!busy
+  const DOT = { free: ['ok', 'Free'], taken: ['bad', 'Taken'], check: ['warn', 'Look'], invalid: ['', 'Not allowed'] }
+  const soft = { background: 'var(--ui-bg-secondary, rgba(128,128,128,.08))' }
+  const field = (k, ph, w = 'min-w-28 flex-1') => jsx('input', { value: reg[k] || '', placeholder: ph, 'aria-label': ph, onChange: e => setReg(g => ({ ...g, [k]: e.target.value })), className: `${w} rounded-md border border-(--ui-stroke-primary) bg-transparent px-2 py-1` })
+  const nets = r?.handles?.[0]?.nets || []
+  return jsx(Dialog, { open, onOpenChange: o => { if (!o && !busy) onClose() }, children:
+    jsxs(DialogContent, { style: { maxWidth: '52rem', maxHeight: '90vh', overflowY: 'auto' }, children: [
+      jsxs(DialogHeader, { children: [jsx(DialogTitle, { children: 'Brand name: domains and social names' }),
+        jsx(DialogDescription, { children: 'See where the name is free, buy the domain, and secure the usernames in one sitting. Studio checks; you make the accounts (they need your codes).' })] }),
+      jsxs('div', { className: 'grid gap-2 text-xs', children: [
+        jsxs('form', { className: 'flex flex-wrap gap-1.5', onSubmit: e => { e.preventDefault(); if (name.trim()) check() }, children: [
+          jsx(Input, { value: name, onChange: e => setName(e.target.value), placeholder: 'Brand name, e.g. Gulf Coast Plumbing', 'aria-label': 'Brand name', className: 'min-w-56 flex-1' }),
+          jsx(Input, { value: extra, onChange: e => setExtra(e.target.value), placeholder: 'Other spellings (optional): gulfcoastfl, gcplumbing', 'aria-label': 'Other spellings', className: 'min-w-56 flex-1' }),
+          jsx(Button, { size: 'sm', type: 'submit', disabled: off || !name.trim(), children: busy === 'check' ? 'Checking…' : 'Check' })] }),
+        err ? jsx('p', { className: 'text-destructive', role: 'alert', children: err }) : null,
+        note ? jsx('p', { className: 'text-(--ui-text-secondary)', role: 'status', children: note }) : null,
+        busy === 'check' ? jsxs('p', { className: 'flex items-center gap-2', children: [jsx(GlyphSpinner, {}), 'Checking 10 networks and 4 domain endings…'] }) : null,
+        r ? jsxs('div', { className: 'grid gap-1 rounded-lg p-2', style: soft, children: [
+          jsx('span', { className: 'font-semibold', children: 'Domains' }),
+          ...r.domains.map(dm => jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
+            dotted(dm.available ? 'ok' : dm.available === false ? 'bad' : 'warn', dm.domain, 'font-medium'),
+            jsx('span', { children: dm.available ? (dm.price ? `$${dm.price.toFixed(2)} first year${dm.renewal ? `, then $${Number(dm.renewal).toFixed(2)}` : ''}` : 'free') : dm.available === false ? 'taken' : (dm.error || 'could not check') }),
+            dm.available && dm.price ? jsx(Button, { size: 'sm', variant: buy?.domain === dm.domain ? 'default' : 'ghost', disabled: off, onClick: () => setBuy(buy?.domain === dm.domain ? null : dm), children: 'Buy…' }) : null,
+            domain === dm.domain ? jsx('span', { className: 'font-medium', children: '✓ yours' }) : null] }, dm.domain)),
+          buy ? jsxs('div', { className: 'grid gap-1.5 rounded-md p-2', style: { border: '1px solid var(--ui-stroke-primary, rgba(128,128,128,.5))' }, children: [
+            jsx('span', { className: 'font-medium', children: `Buy ${buy.domain} for $${buy.price.toFixed(2)} on your Vercel account's card?` }),
+            jsx('label', { className: 'flex items-center gap-1.5', children: [jsx('input', { type: 'checkbox', checked: !!reg.useBilling, onChange: e => setReg(g => ({ ...g, useBilling: e.target.checked })) }, 'b'), 'Use my Vercel billing details as the owner (fill below only to change them)'] }),
+            jsxs('div', { className: 'flex flex-wrap gap-1', children: [field('firstName', 'First name'), field('lastName', 'Last name'), field('company', 'Company (optional)'), field('email', 'Email'), field('phone', 'Phone, e.g. +12395550100')] }),
+            jsxs('div', { className: 'flex flex-wrap gap-1', children: [field('address', 'Street address', 'min-w-56 flex-1'), field('city', 'City'), field('state', 'State'), field('zip', 'ZIP', 'w-20'), field('country', 'Country (US)', 'w-24')] }),
+            jsxs('div', { className: 'flex flex-wrap gap-3', children: [jsx('label', { className: 'flex items-center gap-1.5', children: [jsx('input', { type: 'checkbox', checked: !!reg.autoRenew, onChange: e => setReg(g => ({ ...g, autoRenew: e.target.checked })) }, 'a'), 'Renew every year'] }),
+              jsx('label', { className: 'flex items-center gap-1.5', children: [jsx('input', { type: 'checkbox', checked: !!reg.remember, onChange: e => setReg(g => ({ ...g, remember: e.target.checked })) }, 'r'), 'Remember these details on this PC'] })] }),
+            jsxs('div', { className: 'flex gap-1.5', children: [jsx(Button, { size: 'sm', disabled: off, onClick: doBuy, children: busy === 'buy' ? 'Buying…' : `Buy for $${buy.price.toFixed(2)}` }), jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: () => setBuy(null), children: 'Cancel' })] })] }) : null] }) : null,
+        r ? jsxs('div', { className: 'grid gap-1 rounded-lg p-2', style: soft, children: [
+          jsx('span', { className: 'font-semibold', children: 'Usernames (best first). Press a row to secure that name.' }),
+          jsx('div', { style: { overflowX: 'auto' }, children: jsx('table', { className: 'w-full text-[11px]', children: jsxs('tbody', { children: [
+            jsxs('tr', { className: 'text-(--ui-text-tertiary)', children: [jsx('td', { children: 'Name' }), ...nets.map(n => jsx('td', { className: 'px-1', children: n.label.replace(' (Twitter)', '').replace(' Page', '').replace(' page', '') }, n.id))] }),
+            ...r.handles.map(h => jsxs('tr', { className: 'cursor-pointer', style: pick?.handle === h.handle ? { background: 'rgba(128,128,128,.15)' } : null, onClick: () => { setPick(h); setSecured({}) }, children: [
+              jsx('td', { className: 'pr-2 font-medium', children: `@${h.handle}` }),
+              ...h.nets.map(n => jsx('td', { className: 'px-1', title: n.note || n.status, children: DOT[n.status] ? (DOT[n.status][0] ? dotted(DOT[n.status][0], DOT[n.status][1]) : DOT[n.status][1]) : n.status }, n.id))] }, h.handle))] }) }) }),
+          jsx('span', { className: 'text-(--ui-text-tertiary)', children: '"Look" means the network hides profiles from tools: open its link to see. YouTube, TikTok, Pinterest, Bluesky and GitHub answer plainly.' })] }) : null,
+        pick ? jsxs('div', { className: 'grid gap-1 rounded-lg p-2', style: { border: '1px solid var(--ui-stroke-primary, rgba(128,128,128,.5))' }, children: [
+          jsxs('div', { className: 'flex flex-wrap items-center justify-between gap-2', children: [jsx('span', { className: 'font-semibold', children: `Secure @${pick.handle}` }),
+            jsxs('div', { className: 'flex gap-1.5', children: [jsx(Button, { size: 'sm', disabled: off, onClick: openAll, children: 'Open every sign-up page' }), jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: recheck, children: busy === 'recheck' ? 'Checking…' : 'Check again' })] })] }),
+          ...pick.nets.map(n => jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
+            jsx('input', { type: 'checkbox', checked: !!secured[n.id], disabled: n.status === 'invalid', onChange: e => setSecured(x => ({ ...x, [n.id]: e.target.checked })), 'aria-label': `I secured ${n.label}` }),
+            jsx('span', { className: 'w-28 font-medium', children: n.label }),
+            DOT[n.status] ? (DOT[n.status][0] ? dotted(DOT[n.status][0], DOT[n.status][1]) : jsx('span', { children: DOT[n.status][1] })) : null,
+            n.status !== 'invalid' ? jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: () => openSignup(n), children: 'Sign up' }) : null,
+            jsx('a', { href: n.url, onClick: e => { e.preventDefault(); ctx.os.openExternal(n.url) }, className: 'underline', children: 'profile' }),
+            n.note ? jsx('span', { className: 'text-(--ui-text-tertiary)', children: n.note }) : null] }, n.id)),
+          jsx('div', { children: jsx(Button, { size: 'sm', disabled: off || !Object.values(secured).some(Boolean), onClick: save, children: busy === 'save' ? 'Saving…' : project ? 'Save to this site' : 'Use these for the new site' }) })] }) : null] })] }) })
+}
+
 function NewSiteDialog({ ctx, agent, open, onClose, onMade }) {
   const [presets, setPresets] = useState(null)
   const [step, setStep] = useState(0)
   const [a, setA] = useState({})
+  const [brandOpen, setBrandOpen] = useState(false)
   const [services, setServices] = useState([]) // { name, short, on }
   const [newService, setNewService] = useState('')
   const [areasText, setAreasText] = useState('')
@@ -1506,6 +1645,8 @@ function NewSiteDialog({ ctx, agent, open, onClose, onMade }) {
     // 1. The business
     () => jsxs('div', { className: 'grid gap-3', children: [
       field('name', 'Business name', { placeholder: 'e.g. Gulf Coast Plumbing' }),
+      jsxs('div', { className: 'flex flex-wrap items-center gap-2 text-xs', children: [jsx(Button, { size: 'sm', variant: 'ghost', type: 'button', onClick: () => setBrandOpen(true), children: 'Check this name: domain and social usernames…' }),
+        a.social ? jsx('span', { className: 'text-(--ui-text-secondary)', children: `Social profiles saved: ${Object.keys(a.social).join(', ')}` }) : null] }),
       jsxs('div', { children: [
         jsx('label', { className: label, children: 'Trade' }),
         jsxs(Select, { value: a.trade || '', onValueChange: pickTrade, children: [
@@ -1637,6 +1778,8 @@ function NewSiteDialog({ ctx, agent, open, onClose, onMade }) {
     ] }),
   ]
 
+  return jsxs(Fragment, { children: [jsx(BrandDialog, { ctx, open: brandOpen, initialName: a.name || '', onClose: () => setBrandOpen(false),
+    onSaved: rec => { setA(x => ({ ...x, social: rec.social, ...(rec.domain && !x.domain ? { domain: rec.domain } : {}) })); setBrandOpen(false) } }),
   return jsx(Dialog, { open, onOpenChange: o => { if (!o && !making && !busy) onClose() }, children:
     jsxs(DialogContent, { style: { maxWidth: '40rem', maxHeight: '90vh', overflowY: 'auto' }, children: [
       jsxs(DialogHeader, { children: [
@@ -1665,7 +1808,7 @@ function NewSiteDialog({ ctx, agent, open, onClose, onMade }) {
                 children: making ? 'Making…' : job && job.status !== 'done' ? 'Try again' : 'Create site' })
         ] })
       ] })
-    ] }) })
+    ] }) })] })
 }
 
 // One record at a time in Vercel DNS: the owner sees the record set before and after (and what
@@ -3036,13 +3179,298 @@ function BusinessProfilePanel({ ctx, pid, agent, disabled, onClose, onAsk }) {
       jsx('span', { className: 'text-(--ui-text-secondary)', children: 'Google shares a profile\'s reviews (with replies) and its numbers (calls, website visits, searches) only with the profile\'s managers. Link the site to its profile with Connect Google above to see them here.' })] }) : null] })
 }
 
+// Visitors and calls (plan phase 4): Vercel Web Analytics counts, week by week, beside Google clicks, and the monthly
+// client reports Studio writes on the 1st (also sent to the owner's Telegram). Reading only; sending a report is the owner's.
+function VisitsPanel({ ctx, pid, disabled, onClose }) {
+  const [d, setD] = useState(null)
+  const [err, setErr] = useState('')
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState('')
+  const [rep, setRep] = useState(null)
+  const alive = useRef(true)
+  useEffect(() => () => { alive.current = false }, [])
+  const load = async () => {
+    try { const r = await ctx.rest(`/traffic?project=${encodeURIComponent(pid)}`, { timeoutMs: 30000 }); if (alive.current) { setD(r); setErr('') } }
+    catch (e) { if (alive.current) setErr(errText(e)) }
+  }
+  useEffect(() => { setD(null); setRep(null); setNote(''); load() }, [pid])
+  useEffect(() => {
+    if (!d?.busy) return undefined
+    const t = setInterval(load, 5000)
+    return () => clearInterval(t)
+  }, [d?.busy, pid])
+  const refresh = async () => {
+    setBusy('refresh'); setErr('')
+    try { const r = await ctx.rest('/traffic/refresh', { method: 'POST', body: { project: pid }, timeoutMs: 30000 }); if (alive.current) setD(r) }
+    catch (e) { if (alive.current) setErr(errText(e)) } finally { if (alive.current) setBusy('') }
+  }
+  const open = async month => {
+    setBusy('open'); setErr('')
+    try { const r = await ctx.rest(`/report?project=${encodeURIComponent(pid)}&month=${month}`); if (alive.current) setRep(r) }
+    catch (e) { if (alive.current) setErr(errText(e)) } finally { if (alive.current) setBusy('') }
+  }
+  const draft = async () => {
+    setBusy('draft'); setErr(''); setNote('')
+    try {
+      const r = await ctx.rest('/report/draft', { method: 'POST', body: { project: pid, month: d?.lastMonth }, timeoutMs: 420000 })
+      if (alive.current) { setRep(r); setNote('Written. Read it, then copy it into an email to the client if it is right. Nothing was sent.'); load() }
+    } catch (e) { if (alive.current) setErr(errText(e)) } finally { if (alive.current) setBusy('') }
+  }
+  const copy = text => { try { navigator.clipboard.writeText(text); setNote('Copied. Paste it into an email to the client.') } catch { setNote('Select the report and copy it.') } }
+  const off = disabled || !!busy
+  const box = { border: '1px solid var(--ui-stroke-primary, rgba(128,128,128,.5))' }
+  const soft = { background: 'var(--ui-bg-secondary, rgba(128,128,128,.08))' }
+  const link = (href, text) => jsx('a', { href, onClick: e => { e.preventDefault(); ctx.os.openExternal(href) }, className: 'underline', children: text })
+  const num = n => (n === undefined || n === null ? '–' : Number(n).toLocaleString())
+  const day = iso => { const [y, m, dd] = iso.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }
+  const monthName = m => { if (!m) return ''; const [y, mm] = m.split('-').map(Number); return new Date(y, mm - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) }
+  const weeks = d?.weeks || []
+  return jsxs('div', { className: 'min-h-0 flex-1 overflow-y-auto px-3 pb-3', style: { flex: '1 1 0%', minHeight: 0, overflowY: 'auto' }, children: [
+    jsxs('div', { className: 'mt-3 flex items-center justify-between gap-2', children: [
+      jsx('h2', { className: 'text-sm font-semibold', children: 'Visitors and calls' }),
+      jsx(Button, { size: 'sm', variant: 'ghost', onClick: onClose, children: 'Back to chat' })] }),
+    jsx('p', { className: 'pt-1 text-xs text-(--ui-text-secondary)', children: 'People who visited the live site, contact forms sent and phone taps, week by week, beside clicks from Google. Counted by Vercel without cookies or personal details. On the 1st of each month Studio writes a report for the client and sends it to your Telegram to read.' }),
+    err ? jsx('p', { className: 'mt-2 text-xs text-destructive', role: 'alert', children: err }) : null,
+    note ? jsx('p', { className: 'mt-2 text-xs text-(--ui-text-secondary)', role: 'status', children: note }) : null,
+    !d && !err ? jsxs('p', { className: 'mt-2 flex items-center gap-2 text-xs', children: [jsx(GlyphSpinner, {}), 'Loading…'] }) : null,
+    d && !d.ready ? jsx('div', { className: 'mt-3 rounded-lg p-3 text-xs', style: box, children: dotted('warn', 'This site is not published to Vercel from Studio, so its visitors cannot be read here.') }) : null,
+    d?.ready && d.busy ? jsxs('p', { className: 'mt-2 flex items-center gap-2 text-xs', children: [jsx(GlyphSpinner, {}), 'Reading the numbers from Vercel and Google…'] }) : null,
+    d?.ready && d.error && !d.busy ? jsx('p', { className: 'mt-2 text-xs text-destructive', role: 'alert', children: d.error }) : null,
+    d?.ready && d.at && !d.counted ? jsxs('div', { className: 'mt-3 grid gap-2 rounded-lg p-3 text-xs', style: box, children: [
+      dotted('warn', 'Nothing counted yet: two steps, once for this site', 'text-sm font-semibold'),
+      jsx('ol', { className: 'grid list-decimal gap-1 pl-5', children: [
+        jsx('li', { children: d.dash ? jsxs('span', { children: ['Turn on Web Analytics: ', link(`${d.dash}/analytics`, 'open this site\'s Analytics page on Vercel'), ' and press Enable.'] }) : 'Turn on Web Analytics: on vercel.com open this site\'s project → Analytics → Enable.' }, 1),
+        jsx('li', { children: 'Publish the site once (the Next card) so its counting code is live. Numbers appear here within a day of visits.' }, 2)] })] }) : null,
+    d?.ready && weeks.length ? jsxs('div', { className: 'mt-3 grid gap-1 rounded-lg p-3', style: box, children: [
+      jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
+        jsx('span', { className: 'text-xs font-semibold', children: 'Week by week' }),
+        jsx(Button, { size: 'sm', variant: 'ghost', disabled: off || d.busy, onClick: refresh, children: 'Read again' })] }),
+      jsx('table', { className: 'w-full text-[11px]', children: jsxs('tbody', { children: [
+        jsxs('tr', { className: 'text-(--ui-text-tertiary)', children: ['Week', 'Visitors', 'Pages seen', 'Forms sent', 'Call taps', 'Google clicks'].map((h, i) => jsx('td', { className: i ? 'text-right' : '', children: h }, i)) }),
+        ...weeks.map((w, i) => jsxs('tr', { children: [
+          jsx('td', { children: w.current ? `This week (from ${day(w.start)})` : `${day(w.start)} – ${day(w.end)}` }),
+          jsx('td', { className: 'text-right', children: num(w.visitors) }), jsx('td', { className: 'text-right', children: num(w.views) }),
+          jsx('td', { className: 'text-right', children: num(w.forms) }), jsx('td', { className: 'text-right', children: num(w.calls) }),
+          jsx('td', { className: 'text-right', children: num(w.clicks) })] }, i))] }) }),
+      d.clicksError ? jsx('span', { className: 'text-[11px] text-(--ui-text-tertiary)', children: `Google clicks: ${d.clicksError}` }) : jsx('span', { className: 'text-[11px] text-(--ui-text-tertiary)', children: 'Google clicks arrive two or three days late, so the newest days show fewer.' }),
+      d.at ? jsx('span', { className: 'text-[11px] text-(--ui-text-tertiary)', children: `Read ${new Date(d.at * 1000).toLocaleString()}.` }) : null] }) : null,
+    d?.ready ? jsxs('div', { className: 'mt-3 grid gap-2 rounded-lg p-3 text-xs', style: box, children: [
+      jsx('span', { className: 'text-xs font-semibold', children: 'Monthly report' }),
+      jsx('span', { className: 'text-(--ui-text-secondary)', children: 'One page for the client: visitors, calls and forms, Google clicks, speed, work done, reviews and posts. Studio writes it on the 1st and sends it to your Telegram; sending it to the client is your choice.' }),
+      jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
+        ...(d.reports || []).map(m => jsx(Button, { size: 'sm', variant: rep?.month === m ? 'default' : 'ghost', disabled: off, onClick: () => open(m), children: monthName(m) }, m)),
+        jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: draft, children: busy === 'draft' ? `Writing ${monthName(d.lastMonth)}…` : `${(d.reports || []).includes(d.lastMonth) ? 'Write again' : 'Write now'}: ${monthName(d.lastMonth)}` })] }),
+      rep ? jsxs('div', { className: 'grid gap-1.5 rounded-md p-2', style: soft, children: [
+        jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
+          jsx('span', { className: 'font-medium', children: monthName(rep.month) }),
+          jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => copy(rep.text), children: 'Copy' })] }),
+        jsx('pre', { className: 'whitespace-pre-wrap break-words font-sans text-xs', children: rep.text })] }) : null] }) : null] })
+}
+
+// Social posting (plan phase 6): link the client's Facebook Page, Instagram and Google profile, set how often, and see
+// each month's posts (approved on Telegram), trend posts and the numbers. Nothing posts without the owner's Approve.
+// Meta setup wizard: the owner does only what Meta requires a person for (creating the app, verification); Studio links
+// each page, checks every value with Meta, runs the login and saves the token in Hermes itself.
+function MetaSetup({ ctx, disabled, onConnected }) {
+  const [m, setM] = useState(null)
+  const [err, setErr] = useState('')
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState('')
+  const [appId, setAppId] = useState('')
+  const [appSecret, setAppSecret] = useState('')
+  const [configId, setConfigId] = useState('')
+  const [pasteOpen, setPasteOpen] = useState(false)
+  const [pasteUrl, setPasteUrl] = useState('')
+  const alive = useRef(true)
+  useEffect(() => () => { alive.current = false }, [])
+  const load = async () => {
+    try { const r = await ctx.rest('/meta/status', { timeoutMs: 60000 }); if (alive.current) { setM(r); setAppId(a => a || r.app?.id || ''); setConfigId(c => c || r.configId || ''); setErr('') } return r }
+    catch (e) { if (alive.current) setErr(errText(e)) }
+    return null
+  }
+  useEffect(() => { load() }, [])
+  const waiting = m?.login?.status === 'waiting' && !pasteOpen
+  useEffect(() => {
+    if (!waiting) return undefined
+    const t = setInterval(async () => { const r = await load(); if (r?.login?.status === 'done') onConnected?.() }, 3000)
+    return () => clearInterval(t)
+  }, [waiting])
+  const post = async (key, path, body, ok) => {
+    setBusy(key); setErr(''); setNote('')
+    try { const r = await ctx.rest(path, { method: 'POST', body, timeoutMs: 90000 }); if (alive.current) { if (r?.app) setM(r); if (ok) setNote(ok) } return r }
+    catch (e) { if (alive.current) setErr(errText(e)) } finally { if (alive.current) setBusy('') }
+    return null
+  }
+  const saveApp = async () => { const r = await post('app', '/meta/app', { appId: appId.trim(), appSecret: appSecret.trim(), configId: configId.trim() }, 'Meta accepted the app. Saved in Hermes.'); if (r && alive.current) setAppSecret('') }
+  const connect = async paste => {
+    const r = await post('connect', '/meta/connect', { paste: !!paste })
+    if (r?.url && alive.current) { ctx.os.openExternal(r.url); setPasteOpen(!!paste); setNote(paste ? 'Finish the login in the browser, then copy the whole address from the address bar and paste it below.' : 'Finish Meta\'s login in the browser (tick the client Pages and Instagram accounts). This page updates by itself.'); load() }
+  }
+  const sendPaste = async () => { const r = await post('paste', '/meta/connect/paste', { url: pasteUrl.trim() }, 'Connected. Studio saved the token in Hermes.'); if (r && alive.current) { setPasteOpen(false); setPasteUrl(''); onConnected?.() } }
+  const copy = (text, what) => { try { navigator.clipboard.writeText(text); setNote(`Copied ${what}.`) } catch { setNote('Select it and copy it.') } }
+  const link = (href, text) => jsx('a', { href, onClick: e => { e.preventDefault(); ctx.os.openExternal(href) }, className: 'underline', children: text })
+  const off = disabled || !!busy
+  const soft = { background: 'var(--ui-bg-secondary, rgba(128,128,128,.08))' }
+  const copyRow = (text, what) => jsxs('div', { className: 'flex items-center gap-1.5', children: [jsx('code', { className: 'break-all text-[11px]', children: text }), jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => copy(text, what), children: 'Copy' })] })
+  const input = (value, set, placeholder, label, type = 'text') => jsx('input', { type, value, placeholder, 'aria-label': label, disabled: off, onChange: e => set(e.target.value), className: 'rounded-md border border-(--ui-stroke-primary) bg-transparent px-2 py-1' })
+  if (!m) return err ? jsx('p', { className: 'text-destructive', children: err }) : jsxs('p', { className: 'flex items-center gap-2', children: [jsx(GlyphSpinner, {}), 'Checking the Meta connection…'] })
+  const L = m.links || {}
+  const studio = m.studioName || 'your business'
+  const appName = m.studioName ? `${m.studioName} Site Studio` : 'Site Studio'
+  const appOk = !!m.app?.ok, tokOk = !!m.token?.ok
+  const step = (n, title, done, body, open) => jsxs('details', { className: 'rounded-md p-2', style: soft, open: open, children: [
+    jsx('summary', { className: 'cursor-pointer list-none', children: dotted(done ? 'ok' : 'warn', `${n}. ${title}`, 'font-medium') }),
+    jsx('div', { className: 'grid gap-1.5 pt-1.5 pl-3.5', children: body })] })
+  return jsxs('div', { className: 'grid gap-1.5', children: [
+    err ? jsx('p', { className: 'text-destructive', role: 'alert', children: err }) : null,
+    note ? jsx('p', { className: 'text-(--ui-text-secondary)', role: 'status', children: note }) : null,
+    step(1, appOk ? `Meta app: ${m.app.name}` : 'Create your Meta app (once, about 3 minutes)', appOk, [
+      jsx('ol', { className: 'grid list-decimal gap-0.5 pl-5', children: [
+        jsx('li', { children: jsxs('span', { children: [link(L.create, 'Open Meta: Create app'), `. Sign in with the Facebook account that runs ${studio}.`] }) }, 1),
+        jsx('li', { children: `Use case: choose "Other", then app type "Business". Name it "${appName}", add your email, and pick your business portfolio${m.studioName ? ` (${m.studioName})` : ''}. Press Create app.` }, 2),
+        jsx('li', { children: jsxs('span', { children: ['Open ', link(L.basic, 'App settings → Basic'), ': copy the App ID, press Show next to App Secret and copy it too. Paste both here.'] }) }, 3)] }),
+      jsxs('div', { className: 'flex flex-wrap gap-1.5', children: [input(appId, setAppId, 'App ID', 'App ID'), input(appSecret, setAppSecret, appOk ? 'App Secret (saved)' : 'App Secret', 'App Secret', 'password'),
+        jsx(Button, { size: 'sm', disabled: off || !appId.trim() || (!appSecret.trim() && !m.app?.secretSet), onClick: saveApp, children: busy === 'app' ? 'Checking…' : 'Check and save' })] }),
+      m.app?.error ? jsx('span', { className: 'text-destructive', children: m.app.error }) : null], !appOk),
+    step(2, m.configId ? 'Login set up (configuration saved)' : 'Set up Meta login for Studio', appOk && !!m.configId, [
+      jsx('ol', { className: 'grid list-decimal gap-0.5 pl-5', children: [
+        jsx('li', { children: jsxs('span', { children: ['In ', link(L.dashboard, 'your app\'s dashboard'), ', add the product "Facebook Login for Business" (Add product → Set up).'] }) }, 1),
+        jsx('li', { children: jsxs('div', { className: 'grid gap-0.5', children: ['Its Settings page: paste both addresses into "Valid OAuth Redirect URIs", then Save changes.', ...(m.redirects || []).map(r => copyRow(r, 'the address'))] }) }, 2),
+        jsx('li', { children: jsxs('div', { className: 'grid gap-0.5', children: ['Configurations → Create configuration: name "Studio posting", access token "System-user access token", expiration "Never", assets Pages and Instagram accounts, and these permissions:', copyRow((m.scopes || []).join(', '), 'the permissions')] }) }, 3),
+        jsx('li', { children: 'Save it, copy the Configuration ID it shows, paste it here and press Save.' }, 4)] }),
+      jsxs('div', { className: 'flex flex-wrap gap-1.5', children: [input(configId, setConfigId, 'Configuration ID', 'Configuration ID'),
+        jsx(Button, { size: 'sm', disabled: off || !appOk, onClick: saveApp, children: busy === 'app' ? 'Saving…' : 'Save' })] }),
+      jsx('span', { className: 'text-(--ui-text-tertiary)', children: 'If your app shows plain "Facebook Login" instead, add the two addresses under its Settings and leave the Configuration ID empty: Studio asks for the same permissions directly.' })], appOk && !m.configId),
+    step(3, tokOk ? 'Connected to Facebook' : 'Connect Facebook', tokOk, [
+      jsx('span', { children: 'Opens Meta\'s login in your browser. Tick every client Page and Instagram account Studio should post for. Studio saves the token in Hermes by itself.' }),
+      jsxs('div', { className: 'flex flex-wrap gap-1.5', children: [
+        jsx(Button, { size: 'sm', disabled: off || !appOk, onClick: () => connect(false), children: busy === 'connect' ? 'Opening…' : tokOk ? 'Connect again' : 'Connect Facebook' }),
+        jsx(Button, { size: 'sm', variant: 'ghost', disabled: off || !appOk, onClick: () => connect(true), children: 'Meta refused the address? Use paste mode' })] }),
+      waiting ? jsxs('span', { className: 'flex items-center gap-2', children: [jsx(GlyphSpinner, {}), m.login.message] }) : null,
+      m.login?.status === 'error' ? jsx('span', { className: 'text-destructive', children: m.login.message }) : null,
+      pasteOpen ? jsxs('div', { className: 'flex flex-wrap gap-1.5', children: [jsx('input', { value: pasteUrl, onChange: e => setPasteUrl(e.target.value), placeholder: 'https://www.facebook.com/connect/login_success.html?code=…', 'aria-label': 'Address after login', className: 'min-w-64 flex-1 rounded-md border border-(--ui-stroke-primary) bg-transparent px-2 py-1' }),
+        jsx(Button, { size: 'sm', disabled: off || !pasteUrl.trim(), onClick: sendPaste, children: busy === 'paste' ? 'Connecting…' : 'Finish' })] }) : null], appOk && !tokOk),
+    step(4, tokOk ? `Checked: ${m.pages.length} Page${m.pages.length === 1 ? '' : 's'}, ${m.token.expires ? `token good until ${new Date(m.token.expires * 1000).toLocaleDateString()}` : 'token never expires'}` : 'Check the connection', tokOk && !(m.token.missing || []).length && m.pages.length > 0, [
+      m.token?.error ? jsx('span', { className: 'text-destructive', children: m.token.error }) : null,
+      m.token?.warn ? jsx('span', { className: 'text-destructive', children: m.token.warn }) : null,
+      (m.token?.missing || []).length ? jsxs('span', { className: 'text-destructive', children: ['Missing permissions: ', m.token.missing.join(', '), '. Add them to the login configuration (step 2), then Connect again.'] }) : null,
+      ...(m.pages || []).map(pg => dotted(pg.instagram ? 'ok' : 'warn', `${pg.name}${pg.instagram ? ` + Instagram @${pg.instagram.username}` : ' (no Instagram linked: link it in the Page\'s settings → Linked accounts, then Check again)'}`)),
+      tokOk && !m.pages.length ? jsx('span', { children: `The token sees no Pages: Connect again and tick the Pages, or ask the client to add ${studio} as a partner (step 5).` }) : null,
+      jsx('div', { children: jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: load, children: 'Check again' }) })], tokOk && ((m.token.missing || []).length > 0 || !m.pages.length)),
+    step(5, 'Clients\' Pages and going live', false, [
+      jsxs('span', { children: ['Business verification (needed before Meta lets the app post for clients): ', link(L.verify, 'Business Settings → Security Center'), ' → Start verification.'] }),
+      jsxs('span', { children: ['App Review: in ', link(L.dashboard, 'the app dashboard'), ' → App Review → Permissions and features, request each permission above. Meta asks for a short screen recording of Studio\'s Social panel posting a test post to your own Page.'] }),
+      jsxs('div', { className: 'grid gap-0.5', children: ['A message to send a client so Studio can post for them (your Business ID is on ', link(L.businessInfo, 'Business info'), '):',
+        copyRow('Hi! To let us post for you on Facebook and Instagram, please open business.facebook.com/settings → Users → Partners → Add → "Give a partner access to your assets", enter our Business ID [your Business ID], and give access to your Facebook Page and Instagram account (Content and Insights). Thank you!', 'the message')] })], false)] })
+}
+
+function SocialPanel({ ctx, pid, disabled, onClose }) {
+  const [d, setD] = useState(null)
+  const [brandOpen, setBrandOpen] = useState(false)
+  const [pages, setPages] = useState(null)
+  const [form, setForm] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [err, setErr] = useState('')
+  const [note, setNote] = useState('')
+  const alive = useRef(true)
+  useEffect(() => () => { alive.current = false }, [])
+  const load = async () => {
+    try { const r = await ctx.rest(`/social?project=${encodeURIComponent(pid)}`); if (alive.current) { setD(r); setForm(f => f || r.settings); setErr('') } }
+    catch (e) { if (alive.current) setErr(errText(e)) }
+  }
+  useEffect(() => { setD(null); setForm(null); setPages(null); setNote(''); load() }, [pid])
+  const act = async (key, path, body, ok, method = 'POST') => {
+    setBusy(key); setErr(''); setNote('')
+    try { const r = await ctx.rest(path, method === 'GET' ? { timeoutMs: 60000 } : { method, body: { project: pid, ...body }, timeoutMs: 120000 }); if (alive.current && ok) setNote(ok); return r }
+    catch (e) { if (alive.current) setErr(errText(e)) } finally { if (alive.current) setBusy('') }
+    return null
+  }
+  const findPages = async () => { const r = await act('pages', '/social/meta-pages', null, '', 'GET'); if (r && alive.current) setPages(r.pages) }
+  const save = async () => { const r = await act('save', '/social/settings', { settings: form }, 'Saved.'); if (r && alive.current) { setD(r); setForm(r.settings) } }
+  const draft = async () => { const r = await act('draft', '/social/draft-now', {}, `Drafting ${d?.nextMonth} now (Studio's activity shows it). The cards arrive on Telegram for you to approve.`) }
+  const stats = async () => { const r = await act('stats', '/social/stats', {}, 'Numbers read.'); if (r && alive.current) setD(r) }
+  const off = disabled || !!busy
+  const box = { border: '1px solid var(--ui-stroke-primary, rgba(128,128,128,.5))' }
+  const soft = { background: 'var(--ui-bg-secondary, rgba(128,128,128,.08))' }
+  const link = (href, text) => jsx('a', { href, onClick: e => { e.preventDefault(); ctx.os.openExternal(href) }, className: 'underline', children: text })
+  const f = form || {}
+  const set = patch => setForm(x => ({ ...(x || {}), ...patch }))
+  const STATE = { draft: 'waiting for you', approved: 'approved', posted: 'posted', partial: 'posted in part', failed: 'failed', skipped: 'skipped', missed: 'missed', posting: 'posting…', expired: 'dropped' }
+  const monthName = m => { const [y, mm] = m.split('-').map(Number); return new Date(y, mm - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' }) }
+  const st = d?.stats
+  return jsxs('div', { className: 'min-h-0 flex-1 overflow-y-auto px-3 pb-3', style: { flex: '1 1 0%', minHeight: 0, overflowY: 'auto' }, children: [
+    jsxs('div', { className: 'mt-3 flex items-center justify-between gap-2', children: [
+      jsx('h2', { className: 'text-sm font-semibold', children: 'Social posting' }),
+      jsx(Button, { size: 'sm', variant: 'ghost', onClick: onClose, children: 'Back to chat' })] }),
+    jsx('p', { className: 'pt-1 text-xs text-(--ui-text-secondary)', children: 'Each month Studio drafts next month\'s posts for Facebook, Instagram and the Google profile and sends them to your Telegram. Only posts you Approve go out, at their time, while this PC is on. Twice a week a trend post may be suggested; it expires after 48 hours.' }),
+    err ? jsx('p', { className: 'mt-2 text-xs text-destructive', role: 'alert', children: err }) : null,
+    note ? jsx('p', { className: 'mt-2 text-xs text-(--ui-text-secondary)', role: 'status', children: note }) : null,
+    !d && !err ? jsxs('p', { className: 'mt-2 flex items-center gap-2 text-xs', children: [jsx(GlyphSpinner, {}), 'Loading…'] }) : null,
+    d ? jsxs('div', { className: 'mt-3 grid gap-2 rounded-lg p-3 text-xs', style: box, children: [
+      jsx('span', { className: 'text-xs font-semibold', children: 'Accounts' }),
+      jsx(MetaSetup, { ctx, disabled: off, onConnected: load }),
+      jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: () => setBrandOpen(true), children: 'Find or secure this business\'s usernames…' }),
+        d.brand ? jsx('span', { className: 'text-(--ui-text-secondary)', children: `Saved: @${d.brand.handle} on ${Object.keys(d.brand.social || {}).join(', ')}` }) : null] }),
+      jsx(BrandDialog, { ctx, open: brandOpen, initialName: d.brand?.name || d.name || '', project: pid, onClose: () => setBrandOpen(false), onSaved: () => { setBrandOpen(false); load() } }),
+      d.tokenSet ? jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
+        jsx('span', { children: f.facebook ? `Facebook Page: ${f.facebook.name}` : 'No Facebook Page linked.' }),
+        f.instagram ? jsx('span', { children: `· Instagram: ${f.instagram.name}` }) : null,
+        jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: findPages, children: busy === 'pages' ? 'Looking…' : 'Choose Page…' })] }) : null,
+      pages ? jsx('div', { className: 'grid gap-1', children: pages.length ? pages.map(pg => jsx(Button, { size: 'sm', variant: f.facebook?.id === pg.id ? 'default' : 'ghost', disabled: off,
+        onClick: () => set({ facebook: { id: pg.id, name: pg.name }, instagram: pg.instagram ? { id: pg.instagram.id, name: pg.instagram.username } : null }),
+        children: `${pg.name}${pg.instagram ? ` + Instagram @${pg.instagram.username}` : ''}` }, pg.id)) : jsx('span', { children: 'The token cannot see any Pages yet: assign them to the system user.' }) }) : null,
+      f.facebook ? jsx('label', { className: 'flex items-center gap-1.5', children: [jsx('input', { type: 'checkbox', checked: !!f.instagram, disabled: off || !f.instagram, onChange: () => set({ instagram: null }) }, 'i'), 'Post to Instagram too'] }) : null,
+      jsx('label', { className: 'flex items-center gap-1.5', children: [jsx('input', { type: 'checkbox', checked: !!f.google, disabled: off || !d.googleLinked, onChange: e => set({ google: e.target.checked }) }, 'g'),
+        d.googleLinked ? 'Post to the Google Business Profile' : 'Google Business Profile (link it in Business Profile first)'] })] }) : null,
+    d ? jsxs('div', { className: 'mt-3 grid gap-2 rounded-lg p-3 text-xs', style: box, children: [
+      jsx('span', { className: 'text-xs font-semibold', children: 'Schedule' }),
+      jsxs('label', { className: 'flex items-center gap-1.5', children: [jsx('input', { type: 'number', min: 1, max: 14, value: f.perWeek || 3, disabled: off, className: 'w-14 rounded-md border border-(--ui-stroke-primary) bg-transparent px-1', onChange: e => set({ perWeek: Math.max(1, Math.min(14, Number(e.target.value) || 1)) }) }), 'posts a week, at', jsx('input', { type: 'time', value: f.time || '10:00', disabled: off, className: 'rounded-md border border-(--ui-stroke-primary) bg-transparent px-1', onChange: e => set({ time: e.target.value }) })] }),
+      jsx('div', { className: 'flex flex-wrap gap-2', children: (d.days || []).map((name, i) => jsx('label', { className: 'flex items-center gap-1', children: [jsx('input', { type: 'checkbox', checked: (f.days || []).includes(i), disabled: off,
+        onChange: e => set({ days: e.target.checked ? [...new Set([...(f.days || []), i])].sort() : (f.days || []).filter(x => x !== i) }) }, 'c'), name] }, i)) }),
+      jsx('label', { className: 'flex items-center gap-1.5 font-medium', children: [jsx('input', { type: 'checkbox', checked: !!f.on, disabled: off, onChange: e => set({ on: e.target.checked }) }, 'on'), 'Posting is on for this site'] }),
+      jsxs('div', { className: 'flex flex-wrap gap-1.5', children: [
+        jsx(Button, { size: 'sm', disabled: off, onClick: save, children: busy === 'save' ? 'Saving…' : 'Save' }),
+        jsx(Button, { size: 'sm', variant: 'ghost', disabled: off || !d.settings?.on, onClick: draft, children: `Draft ${d.nextMonth ? monthName(d.nextMonth) : ''} now` })] })] }) : null,
+    ...Object.entries(d?.months || {}).reverse().map(([m, posts]) => jsxs('div', { className: 'mt-3 grid gap-1 rounded-lg p-3 text-xs', style: box, children: [
+      jsx('span', { className: 'text-xs font-semibold', children: `${monthName(m)} · ${posts.filter(x => x.state === 'posted').length} posted, ${posts.filter(x => x.state === 'approved').length} approved, ${posts.filter(x => x.state === 'draft').length} waiting` }),
+      ...posts.map(x => jsxs('div', { className: 'grid gap-0.5 rounded-md p-2', style: soft, children: [
+        jsx('span', { className: 'font-medium', children: `${x.date} ${x.time} · ${x.type} · ${STATE[x.state] || x.state}` }),
+        jsx('span', { className: 'text-(--ui-text-secondary)', children: (x.text || '').slice(0, 220) + ((x.text || '').length > 220 ? '…' : '') }),
+        Object.entries(x.results || {}).length ? jsx('span', { children: Object.entries(x.results).map(([k, v]) => v.url ? link(v.url, k) : jsx('span', { className: v.error ? 'text-destructive' : '', children: `${k}${v.error ? `: ${v.error}` : ''}` }, k)).reduce((a, b, i) => i ? [...a, ' · ', b] : [b], []) }) : null] }, x.id))] }, m)),
+    (d?.trends || []).length ? jsxs('div', { className: 'mt-3 grid gap-1 rounded-lg p-3 text-xs', style: box, children: [
+      jsx('span', { className: 'text-xs font-semibold', children: 'Trend posts' }),
+      ...d.trends.map(x => jsx('span', { children: `${x.date} · “${x.trend}” · ${STATE[x.state] || x.state} · ${(x.text || '').slice(0, 120)}` }, x.id))] }) : null,
+    d ? jsxs('div', { className: 'mt-3 grid gap-1 rounded-lg p-3 text-xs', style: box, children: [
+      jsxs('div', { className: 'flex items-center justify-between gap-2', children: [jsx('span', { className: 'text-xs font-semibold', children: 'Numbers (last 90 days)' }),
+        jsx(Button, { size: 'sm', variant: 'ghost', disabled: off || !d.settings?.on, onClick: stats, children: busy === 'stats' ? 'Reading…' : 'Read numbers' })] }),
+      st ? jsxs('div', { className: 'grid gap-0.5', children: [
+        jsx('span', { children: `Followers: Facebook ${st.facebookFollowers ?? '–'} · Instagram ${st.instagramFollowers ?? '–'}` }),
+        jsx('span', { children: `Likes, comments and shares: ${st.engagement ?? 0} · Instagram reach: ${st.reach ?? 0} · Site visits from social (30 days): ${st.siteVisitsFromSocial30d ?? '–'}` }),
+        (st.best || []).length ? jsx('span', { children: `Best: ${st.best.map(b => `${b.date} ${b.type} (${b.engagement})`).join(' · ')}` }) : null,
+        (st.worst || []).length ? jsx('span', { children: `Weakest: ${st.worst.map(b => `${b.date} ${b.type} (${b.engagement})`).join(' · ')}` }) : null,
+        (st.errors || []).length ? jsx('span', { className: 'text-destructive', children: st.errors[0] }) : null,
+        jsx('span', { className: 'text-(--ui-text-tertiary)', children: 'Next month\'s drafts lean toward the post types that did best here.' })] }) : jsx('span', { className: 'text-(--ui-text-secondary)', children: 'No numbers read yet.' })] }) : null] })
+}
+
 function HealthPanel({ ctx, pid, disabled, onClose, onAsk, onLaunch }) {
   const [d, setD] = useState(null)
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState('')
   const [err, setErr] = useState('')
   const [confirmTest, setConfirmTest] = useState(false)
+  const [confirmCheck, setConfirmCheck] = useState(false)
   const [mapNote, setMapNote] = useState('')
+  const [confirmFix, setConfirmFix] = useState(false)
+  const publishFix = async () => {  // the site doctor's fix: Studio's one-press publish (preview, checks, then live)
+    setConfirmFix(false); setBusy('pubfix'); setErr('')
+    try { await ctx.rest('/git/publish-live', { method: 'POST', body: { project: pid, confirm: true, agent: 'claude' }, timeoutMs: 60000 }); if (alive.current) onClose?.() }
+    catch (e) { if (alive.current) setErr(errText(e)) } finally { if (alive.current) setBusy('') }
+  }
+  const turnOnCheck = async () => {  // "Turn on the daily form check…" (the site's next publish makes it work)
+    setConfirmCheck(false); setBusy('check'); setErr('')
+    try { const r = await ctx.rest('/launch/form/check', { method: 'POST', body: { project: pid, confirm: true }, timeoutMs: 150000 }); if (alive.current) setMapNote(r?.note || ''); await load() }
+    catch (e) { if (alive.current) setErr(errText(e)) } finally { if (alive.current) setBusy('') }
+  }
   const elapsed = useElapsed(busy === 'check' ? d?.startedAt : null)
   const alive = useRef(true)
   useEffect(() => () => { alive.current = false }, [])
@@ -3124,7 +3552,12 @@ function HealthPanel({ ctx, pid, disabled, onClose, onAsk, onLaunch }) {
         f.group === 'form' ? (confirmTest
           ? jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: ['A test message goes to the form\'s inbox.',
               jsx(Button, { size: 'sm', disabled: off, onClick: sendTest, children: 'Send it' }), jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => setConfirmTest(false), children: 'Cancel' })] })
-          : jsx('div', { children: jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: () => setConfirmTest(true), children: busy === 'test' ? 'Sending…' : 'Send a test…' }) })) : null] })] }) }, k)
+          : jsx('div', { children: jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: () => setConfirmTest(true), children: busy === 'test' ? 'Sending…' : 'Send a test…' }) })) : null,
+        f.group === 'form' && f.checkOff ? (confirmCheck
+          ? jsxs('div', { className: 'grid gap-1.5', children: [
+              jsx('span', { children: 'Studio puts a new private key on Vercel as a hidden setting and keeps an encrypted copy on this PC. Each morning it asks the live site to log in to the form\'s email account and log out: no email is sent. It starts after the next publish.' }),
+              jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [jsx(Button, { size: 'sm', disabled: off, onClick: turnOnCheck, children: 'Turn it on' }), jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => setConfirmCheck(false), children: 'Cancel' })] })] })
+          : jsx('div', { children: jsx(Button, { size: 'sm', disabled: off, onClick: () => setConfirmCheck(true), children: busy === 'check' ? 'Turning on…' : 'Turn on the daily form check…' }) })) : null] })] }) }, k)
   return jsxs('div', { className: 'min-h-0 flex-1 overflow-y-auto px-3 pb-3', style: { flex: '1 1 0%', minHeight: 0, overflowY: 'auto' }, children: [
     jsxs('div', { className: 'mt-3 flex items-center justify-between gap-2', children: [
       jsx('h2', { className: 'text-sm font-semibold', children: 'Site health' }),
@@ -3159,9 +3592,14 @@ function HealthPanel({ ctx, pid, disabled, onClose, onAsk, onLaunch }) {
         jsx('span', { className: 'pl-3.5 text-[11px] text-(--ui-text-tertiary)', children: `Prepared by the site doctor ${new Date(d.fix.at * 1000).toLocaleString()}. It is only on this PC until you publish it.` }),
         jsxs('ol', { className: 'grid gap-0.5 pl-8', style: { listStyle: 'decimal' }, children: d.remote
           ? [jsx('li', { children: 'Click "Back to chat", then look at the change in the preview.' }), jsx('li', { children: 'Press Publish at the bottom of Studio.' })]
-          : [jsx('li', { children: 'Click "Back to chat". If Studio shows uncommitted changes, press Commit first.' }), jsx('li', { children: 'Press Push for preview, and check the change on the preview address.' }), jsx('li', { children: 'Press Go live.' })] }),
+          : [jsx('li', { children: 'Press "Publish this fix live…": Studio builds a private preview, waits for GitHub\'s checks, then puts it live. If anything fails, the live site stays as it is.' }),
+             jsx('li', { children: 'Or use the buttons on the Telegram message about this fix: they do the same.' })] }),
+        !d.remote && confirmFix ? jsxs('div', { className: 'grid gap-1.5 pl-3.5', children: [
+          jsx('span', { children: 'Sends every saved change that is not live yet (this fix included) to a private preview, waits for Vercel to build it and for GitHub\'s checks, then puts exactly that version live. Any other unsaved edits in the folder are saved with it. Takes a few minutes; the Next card shows the progress.' }),
+          jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [jsx(Button, { size: 'sm', disabled: off, onClick: publishFix, children: 'Publish live' }), jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => setConfirmFix(false), children: 'Cancel' })] })] }) : null,
         jsxs('div', { className: 'flex flex-wrap gap-2 pl-3.5', children: [
-          jsx(Button, { size: 'sm', onClick: onClose, children: 'Back to chat to publish' }),
+          d.remote ? jsx(Button, { size: 'sm', onClick: onClose, children: 'Back to chat to publish' })
+            : jsx(Button, { size: 'sm', disabled: off || confirmFix, onClick: () => setConfirmFix(true), children: busy === 'pubfix' ? 'Starting…' : 'Publish this fix live…' }),
           jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: clearFix, title: 'Hide this note (the change itself stays in the folder)', children: busy === 'fix' ? 'Hiding…' : 'Done / hide' })] })] }) : null,
       // every editor fix in one request (the single ones stay on each problem below)
       d.fixAll && onAsk ? jsxs('div', { className: 'flex flex-wrap items-center justify-between gap-2 rounded-lg p-2 text-xs', style: box, children: [
@@ -3637,6 +4075,8 @@ function StudioPage({ ctx }) {
   const [healthOpen, setHealthOpen] = useState(false)
   const [gscOpen, setGscOpen] = useState(false)
   const [gbpOpen, setGbpOpen] = useState(false)
+  const [visitsOpen, setVisitsOpen] = useState(false)
+  const [socialOpen, setSocialOpen] = useState(false)
   const [copyUrl, setCopyUrl] = useState(null) // the rebuilt copy, shown in the preview instead of the site
   useEffect(() => { setCopyUrl(null) }, [pid])
   const lastActive = useRef(null)
@@ -3727,7 +4167,7 @@ function StudioPage({ ctx }) {
   useEffect(() => { setOpenEdit(null); setShown(null) }, [pid])
   // Pick is on whenever the site editor shows (owner request 2026-12-20): on opening it, on another page or
   // site, and again after each task; the owner can still turn it off (Pick button or Esc) until then.
-  const editorShown = !(healthOpen || gscOpen || gbpOpen || (remixOpen && s?.remix) || (questionsOpen && s?.questions) || (launchOpen && !s?.remote))
+  const editorShown = !(healthOpen || gscOpen || gbpOpen || visitsOpen || socialOpen || (remixOpen && s?.remix) || (questionsOpen && s?.questions) || (launchOpen && !s?.remote))
   const pickReady = editorShown && !!s?.preview?.ready && !recording && !copyUrl
   useEffect(() => { if (pickReady) setPicking(true); else setPicking(false) }, [pickReady, pid, page, s?.active ? 'busy' : 'idle'])
 
@@ -3852,7 +4292,7 @@ function StudioPage({ ctx }) {
     setAttachedRec(null)
   }
 
-  const closePanels = () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setGbpOpen(false) }
+  const closePanels = () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setVisitsOpen(false); setSocialOpen(false) }
   const nextAct = {
     confirm: setConfirm,
     open: u => ctx.os.openExternal(u),
@@ -3879,12 +4319,12 @@ function StudioPage({ ctx }) {
   }
 
   // The site editor (chat with the agent) shows whenever no other section fills the right panel.
-  const editorOn = !(healthOpen || gscOpen || gbpOpen || (remixOpen && s?.remix) || (questionsOpen && s?.questions) || (launchOpen && !s?.remote))
+  const editorOn = !(healthOpen || gscOpen || gbpOpen || visitsOpen || socialOpen || (remixOpen && s?.remix) || (questionsOpen && s?.questions) || (launchOpen && !s?.remote))
   const header = jsxs('header', { className: 'flex flex-wrap items-center gap-2 border-b border-(--ui-stroke-secondary) px-3 py-2',
     // Keep clear of Desktop's own window buttons (- □ ×) drawn over the top-right corner (same rule Desktop uses).
     style: { paddingInlineEnd: 'max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem))' }, children: [
     jsx('h1', { className: 'mr-1 text-sm font-semibold', children: 'Site Studio' }),
-    jsxs(Select, { value: pid, onValueChange: v => { setProject(v); ctx.storage.set('project', v); setPage('/'); setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setGbpOpen(false); setPicks([]); setPicking(false); setAttachedRec(null) }, children: [
+    jsxs(Select, { value: pid, onValueChange: v => { setProject(v); ctx.storage.set('project', v); setPage('/'); setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setPicks([]); setPicking(false); setAttachedRec(null) }, children: [
       jsx(SelectTrigger, { className: 'h-8 w-52', 'aria-label': 'Project', children: jsx(SelectValue, {}) }),
       jsx(SelectContent, { children: list.map(p => jsx(SelectItem, { value: p.id, children: p.attention
         ? jsxs('span', { className: 'inline-flex items-center gap-2', children: [p.name, jsx('span', { title: 'A next step is waiting', 'aria-label': '(a next step is waiting)',
@@ -3899,24 +4339,28 @@ function StudioPage({ ctx }) {
     ] }),
     jsx(SegmentedControl, { options: WIDTHS, value: width, onChange: v => { setWidth(v); ctx.storage.set('width', v) } }),
     s ? jsxs(Button, { size: 'sm', variant: editorOn ? 'default' : 'ghost', 'aria-pressed': editorOn,
-      onClick: () => { setRemixOpen(false); setCopyUrl(null); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setGbpOpen(false) },
+      onClick: () => { setRemixOpen(false); setCopyUrl(null); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setVisitsOpen(false); setSocialOpen(false) },
       title: 'Back to the site editor: ask the agent for changes to this page', children: [jsx(Codicon, { name: 'edit' }), ' Site editor'] }) : null,
-    s?.remix ? jsxs(Button, { size: 'sm', variant: remixOpen ? 'default' : 'ghost', onClick: () => { setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setGbpOpen(false); setRemixOpen(o => !o) },
+    s?.remix ? jsxs(Button, { size: 'sm', variant: remixOpen ? 'default' : 'ghost', onClick: () => { setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setRemixOpen(o => !o) },
       title: 'Try ready-made looks or random remixes of this site\'s design', children: [jsx(Codicon, { name: 'symbol-color' }), ' Remix Design'] }) : null,
     s?.questions && (s.questions.open || s.questions.drafts || s.questions.demo || questionsOpen) ? jsxs(Button, { size: 'sm', variant: questionsOpen ? 'default' : 'ghost',
-      onClick: () => { setRemixOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setGbpOpen(false); setQuestionsOpen(o => !o) },
+      onClick: () => { setRemixOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setQuestionsOpen(o => !o) },
       title: 'What the site still needs from the owner, and the wording Claude drafted for them to check',
       children: [jsx(Codicon, { name: 'question' }), ` Owner questions${s.questions.open || s.questions.drafts || s.questions.demo ? ` (${[s.questions.open, s.questions.drafts ? `${s.questions.drafts} to check` : '', s.questions.demo ? `${s.questions.demo} demo picture${s.questions.demo === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')})` : ''}`] }) : null,
-    s && !s.remote ? jsxs(Button, { size: 'sm', variant: launchOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setHealthOpen(false); setGscOpen(false); setGbpOpen(false); setLaunchOpen(o => !o) },
+    s && !s.remote ? jsxs(Button, { size: 'sm', variant: launchOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setHealthOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setLaunchOpen(o => !o) },
       title: 'Everything the site needs before it goes live', children: [jsx(Codicon, { name: 'rocket' }), ' Launch checklist'] }) : null,
-    s ? jsxs(Button, { size: 'sm', variant: healthOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setGscOpen(false); setGbpOpen(false); setHealthOpen(o => !o) },
+    s ? jsxs(Button, { size: 'sm', variant: healthOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setHealthOpen(o => !o) },
       title: 'How the live site is doing: up, secure, links, speed, publishing, form, Google search', children: [jsx(Codicon, { name: 'pulse' }), ' Site health'] }) : null,
-    s ? jsxs(Button, { size: 'sm', variant: gscOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGbpOpen(false); setGscOpen(o => !o) },
+    s ? jsxs(Button, { size: 'sm', variant: gscOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGbpOpen(false); setVisitsOpen(false); setSocialOpen(false); setGscOpen(o => !o) },
       title: 'What Google sees: searches that show the site, which pages are in Google, the sitemap', children: [jsx(Codicon, { name: 'search' }), ' Search Console'] }) : null,
-    s && !s.remote ? jsxs(Button, { size: 'sm', variant: gbpOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setGbpOpen(o => !o) },
+    s && !s.remote ? jsxs(Button, { size: 'sm', variant: gbpOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(o => !o) },
       title: 'Google Business Profile: does the site agree with the profile (name, phone, address, hours), and a review link', children: [jsx(Codicon, { name: 'location' }), ' Business Profile'] }) : null,
+    s && !s.remote ? jsxs(Button, { size: 'sm', variant: visitsOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setGbpOpen(false); setSocialOpen(false); setVisitsOpen(o => !o) },
+      title: 'Visitors, forms sent and phone taps per week, beside Google clicks, and the monthly client report', children: [jsx(Codicon, { name: 'graph' }), ' Visitors'] }) : null,
+    s && !s.remote ? jsxs(Button, { size: 'sm', variant: socialOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setGbpOpen(false); setVisitsOpen(false); setSocialOpen(o => !o) },
+      title: 'Facebook, Instagram and Google posts: monthly drafts you approve on Telegram, and their numbers', children: [jsx(Codicon, { name: 'megaphone' }), ' Social'] }) : null,
     s && !s.remote ? jsxs(Button, { size: 'sm', variant: 'ghost', onClick: () => setShotsOpen(true), title: 'Screenshots of this page or every page, to share', children: [jsx(Codicon, { name: 'device-camera' }), ' Screenshots'] }) : null,
-    jsx(ActivityChip, { job: s?.active, onOpen: s?.active?.kind === 'rebuild' && s?.remix ? () => { setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setGbpOpen(false); setRemixOpen(true) } : null }),
+    jsx(ActivityChip, { job: s?.active, onOpen: s?.active?.kind === 'rebuild' && s?.remix ? () => { setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setRemixOpen(true) } : null }),
     jsx('div', { className: 'flex-1' }),
     s?.remote ? jsxs(Fragment, { children: [
       jsx('span', { className: 'text-xs text-(--ui-text-tertiary)', title: 'Agents edit a local copy of the site code; each change is uploaded to staging. Live changes only through Publish.',
@@ -3957,14 +4401,16 @@ function StudioPage({ ctx }) {
       onLaunch: s && !s.remote ? () => { setHealthOpen(false); setLaunchOpen(true) } : null,
       onAsk: text => { setHealthOpen(false); setMessage(text); host.notify({ kind: 'info', message: 'The request is in the editor\'s message box. Read it, then press Send.' }) } }, `health-${pid}`) : null,
     !healthOpen && gscOpen ? jsx(SearchConsolePanel, { ctx, pid, disabled: running, onClose: () => setGscOpen(false),
-      onAsk: text => { setGscOpen(false); setMessage(text); host.notify({ kind: 'info', message: 'The request is in the editor\'s message box. Read it, then press Send.' }) } }, `gsc-${pid}`) : null,
+      onAsk: text => { setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setMessage(text); host.notify({ kind: 'info', message: 'The request is in the editor\'s message box. Read it, then press Send.' }) } }, `gsc-${pid}`) : null,
+    !healthOpen && !gscOpen && !gbpOpen && !visitsOpen && socialOpen ? jsx(SocialPanel, { ctx, pid, disabled: running, onClose: () => { setSocialOpen(false) } }, `social-${pid}`) : null,
+    !healthOpen && !gscOpen && !gbpOpen && visitsOpen ? jsx(VisitsPanel, { ctx, pid, disabled: running, onClose: () => { setVisitsOpen(false); setSocialOpen(false) } }, `visits-${pid}`) : null,
     !healthOpen && !gscOpen && gbpOpen ? jsx(BusinessProfilePanel, { ctx, pid, agent, disabled: running, onClose: () => setGbpOpen(false),
       onAsk: text => { setGbpOpen(false); setMessage(text); host.notify({ kind: 'info', message: 'The request is in the editor\'s message box. Read it, then press Send.' }) } }, `gbp-${pid}`) : null,
-    !healthOpen && !gscOpen && !gbpOpen && launchOpen && !s?.remote ? jsx(LaunchPanel, { ctx, pid, disabled: running, onClose: () => setLaunchOpen(false),
+    !healthOpen && !gscOpen && !gbpOpen && !visitsOpen && !socialOpen && launchOpen && !s?.remote ? jsx(LaunchPanel, { ctx, pid, disabled: running, onClose: () => setLaunchOpen(false),
       onQuestions: () => { setLaunchOpen(false); setQuestionsOpen(true) }, onRemix: () => { setLaunchOpen(false); setRemixOpen(true) },
       onConnect: () => setConnectOpen(true), onChanged: () => { refresh(); setTimeout(() => setReloadKey(k => k + 1), 1500) },
       onAsk: text => { setLaunchOpen(false); setMessage(text); host.notify({ kind: 'info', message: 'The request is in the editor\'s message box. Read it, then press Send.' }) } }) : null,
-    !healthOpen && !gscOpen && !gbpOpen && !launchOpen && questionsOpen && s?.questions && !(remixOpen && s?.remix) ? jsx(QuestionsPanel, { ctx, pid, agent, disabled: running,
+    !healthOpen && !gscOpen && !gbpOpen && !visitsOpen && !socialOpen && !launchOpen && questionsOpen && s?.questions && !(remixOpen && s?.remix) ? jsx(QuestionsPanel, { ctx, pid, agent, disabled: running,
       drafting: running && /^Draft the page wording/.test(s?.active?.message || ''),
       onClose: () => setQuestionsOpen(false), onChanged: () => { refresh(); setTimeout(() => setReloadKey(k => k + 1), 1500) } }) : null,
     !editorOn ? null : jsxs('div', { ref: log, className: 'min-h-0 flex-1 overflow-y-auto px-3', style: { flex: '1 1 0%', minHeight: 0, overflowY: 'auto' }, children: [
@@ -4078,7 +4524,7 @@ function StudioPage({ ctx }) {
       await queryClient.invalidateQueries({ queryKey: [ID, 'projects'] })
       setNewOpen(false)
       setProject(info.project); ctx.storage.set('project', info.project); setPage('/'); setPicks([]); setPicking(false); setAttachedRec(null)
-      setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setGbpOpen(false); setRemixOpen(true)
+      setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setRemixOpen(true)
       host.notify({ kind: 'info', message: `New site ready: ${info.questions} owner question(s) open${info.drafts ? ` and ${info.drafts} drafted text(s) to check` : ''} (see Owner questions). Pick its look in Remix Design.${info.checks && !/all checks pass/.test(info.checks) ? ' Some checks need attention: ' + info.checks : ''}` })
     } }),
     jsx(AddSiteDialog, { ctx, open: addOpen, onClose: () => setAddOpen(false), onAdded: async r => {

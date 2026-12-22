@@ -1,5 +1,5 @@
 name: site-studio
-version: 1.2.2
+version: 1.3.0
 kind: general
 description: Site Studio - live website preview with a design agent beside it, plus checks, publishing and Google tools (Hermes Desktop page)
 author: sneakyhipp0
@@ -12,6 +12,16 @@ optional_env:
     description: Client ID of your Google Cloud "Desktop app" OAuth client (Business Profile, Search Console, Gmail)
   - name: SITE_STUDIO_GOOGLE_CLIENT_SECRET
     description: That client's secret
+    password: true
+  - name: SITE_STUDIO_META_APP_ID
+    description: Your Meta app's App ID (Site Studio's Social panel saves it for you)
+  - name: SITE_STUDIO_META_APP_SECRET
+    description: Your Meta app's App Secret (saved by the Social panel's Meta setup)
+    password: true
+  - name: SITE_STUDIO_META_CONFIG_ID
+    description: Facebook Login for Business configuration ID (optional; saved by the Meta setup)
+  - name: SITE_STUDIO_META_TOKEN
+    description: Meta token for posting to clients' Facebook Pages and Instagram (the Social panel's Connect Facebook saves it)
     password: true
 oauth:
   - id: google
@@ -140,3 +150,30 @@ config_schema:
     default: ""
     label: Site starter repository
     description: The Git address "Get the site starter" downloads from. Empty uses github.com/sneakyhipp0/hermes-site-starter.
+  studio_name:
+    type: str
+    default: ""
+    label: Your studio's name
+    description: >-
+      Your web studio or business name. Monthly client reports say they come from it, and the Meta setup suggests it
+      as the app name. Empty leaves it out.
+  telegram_google:
+    type: bool
+    default: true
+    label: Google review replies and offer posts on Telegram
+    description: Every 6 hours (08:00-20:00) new Google reviews get a drafted reply, and live specials a drafted Google post, to approve on Telegram.
+  telegram_reports:
+    type: bool
+    default: true
+    label: Monthly client reports on Telegram
+    description: On the 1st, a one-page report per live site is written and sent to you to read (never to the client).
+  blog_posts_per_month:
+    type: int
+    default: 1
+    label: Blog posts drafted per month
+    description: For live starter sites with the Blog block, 0 to 4 seasonal posts drafted in the first week of each month (0 turns it off).
+  social_trends:
+    type: bool
+    default: true
+    label: Trend post suggestions
+    description: On Mondays and Thursdays, suggest at most one post per client from today's trending topics when one honestly fits (expires after 48 hours).
