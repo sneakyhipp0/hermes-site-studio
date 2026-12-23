@@ -3882,7 +3882,7 @@ function NextCard({ ctx, pid, s, busy, act }) {
     detail = 'This card moves on by itself when it is done.'
   } else switch (n.stage) {
     case 'changes':
-      title = `The editor changed ${nplural(n.files, 'file', 'files')}`
+      title = `${nplural(n.files, 'file has', 'files have')} changed and ${n.files === 1 ? 'is' : 'are'} not live yet`
       detail = 'Nothing is live yet. One press saves them, builds a private preview, checks it, and puts it live if everything passes. Or look at a preview first.'
       actions = [btn('Publish these changes live…', () => act.confirm('publishlive')), btn('Preview first…', () => act.confirm('publishpreview'), { ghost: true }),
         btn('See the changes', act.diff, { ghost: true }),
@@ -4494,10 +4494,6 @@ function StudioPage({ ctx }) {
       children: [jsx(Codicon, { name: 'question' }), ` Owner questions${s.questions.open || s.questions.drafts || s.questions.demo ? ` (${[s.questions.open, s.questions.drafts ? `${s.questions.drafts} to check` : '', s.questions.demo ? `${s.questions.demo} demo picture${s.questions.demo === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')})` : ''}`] }) : null,
     s && !s.remote ? jsxs(Button, { size: 'sm', variant: launchOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setHealthOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setLaunchOpen(o => !o) },
       title: 'Everything the site needs before it goes live', children: [jsx(Codicon, { name: 'rocket' }), ' Launch checklist'] }) : null,
-    s && ['changes', 'ahead', 'stale'].includes(s.next?.stage) ? jsxs(Button, { size: 'sm', onClick: () => nextAct.confirm('publishlive'),
-      title: 'Changes saved on this PC are not on the live site yet. One press saves, builds a private preview, checks it and puts it live.',
-      style: { background: 'rgba(229,140,40,.18)', border: '1px solid rgba(229,140,40,.6)' },
-      children: [jsx('span', { style: { color: '#e58c28' }, children: '●' }), s.next.stage === 'changes' ? ` ${s.next.files} change${s.next.files === 1 ? '' : 's'} not live: Publish…` : ` ${s.next.ahead || ''} not live yet: Publish…`] }) : null,
     s ? jsxs(Button, { size: 'sm', variant: healthOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setHealthOpen(o => !o) },
       title: 'How the live site is doing: up, secure, links, speed, publishing, form, Google search', children: [jsx(Codicon, { name: 'pulse' }), ' Site health'] }) : null,
     s ? jsxs(Button, { size: 'sm', variant: gscOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGbpOpen(false); setVisitsOpen(false); setSocialOpen(false); setGscOpen(o => !o) },
