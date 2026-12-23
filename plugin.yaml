@@ -1,5 +1,5 @@
 name: site-studio
-version: 1.3.3
+version: 1.3.4
 kind: general
 description: Site Studio - live website preview with a design agent beside it, plus checks, publishing and Google tools (Hermes Desktop page)
 author: sneakyhipp0
@@ -119,13 +119,13 @@ config_schema:
     default: ""
     label: Local model's display name
     description: What Site Studio calls the local agent, e.g. "Home Qwen". Empty shows "Local model".
-  subscription_only:
+  agent_api_keys:
     type: bool
     default: false
-    label: Agents use subscription logins only
+    label: Let the agents use API keys (may cost money)
     description: >-
-      On: provider API keys (ANTHROPIC_*, OPENAI_*, CODEX_API_KEY) are removed from the agents' environment, so
-      Claude Code and Codex can only use your subscription logins and never run up API charges.
+      Off: Claude Code and Codex use only their own sign-in and never see an API key. On: Claude Code also gets Hermes'
+      ANTHROPIC_* keys and Codex its OPENAI_* and CODEX_API_KEY, and may bill them. No other program ever gets a key.
   browser:
     type: str
     default: msedge

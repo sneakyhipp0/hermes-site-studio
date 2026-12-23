@@ -78,7 +78,7 @@ Desktop → **Plugins** → Site Studio → Settings (or `hermes plugins config 
 | `claude_model` | Claude Code's model (default `opus`). |
 | `codex_model` | Codex's model (default: Codex's own). |
 | `local_model_url`, `local_model_name`, `local_model_label` | An OpenAI-compatible model server for the third agent (bulk fixes, through OpenCode) and what to call it. Empty: off. |
-| `subscription_only` | Remove provider API keys from the agents' environment, so they only use your subscription logins. Off by default. |
+| `agent_api_keys` | Let Claude Code use Hermes' `ANTHROPIC_*` keys and Codex its `OPENAI_*` / `CODEX_API_KEY` (this can cost money). Off by default: they use only their own sign-in. |
 | `browser` | Browser for previews, checks and screenshots: `msedge` (default), `chrome` or `chromium`. |
 | `sites_folder`, `starter_folder`, `starter_repo` | Where new sites go, where the site starter lives, and where to download it from. |
 | `studio_name` | Your studio's name: client reports say they come from it. Empty leaves it out. |
@@ -128,8 +128,14 @@ So you know before installing:
 
 - **Programs it runs on your PC:** `node` and `npm` (the site's dev server, builds and Site Studio's own browser
   tools), `git`, and, when you press their buttons, `gh` (GitHub), `vercel`, `ssh` (WordPress sites on your
-  server) and the agents' CLIs: Claude Code (file edits only: read, edit, write, search; no shell), Codex and
-  OpenCode. Agents work only inside the site's folder.
+  server) and the agents' CLIs. They get a short list of environment variables (paths, language, proxy), never Hermes'
+  keys; `gh`, `vercel`, `git` and `ssh` use your own logins.
+- **What the agents may do:** they start in the site's folder and are told to stay there.
+  - *Claude Code* reads, edits, writes and searches files, and on Next.js sites may run one command, `npm run typecheck`.
+    That script belongs to the site, whose files Claude can edit, so treat it as able to run code on your PC. When
+    reviewing it can only read and run `git diff`, `git status` and `git show`; while rebuilding a site it has no shell.
+  - *Codex can run commands*, inside Codex's own sandbox (it may write in the site's folder; reviews are read-only).
+  - *OpenCode* (your local model) edits files and may run `npm run typecheck` and `npm run build`.
 - **Long-running processes:** a dev server and a small preview proxy per open site, on `127.0.0.1`; they stop when
   you stop the preview or close Hermes. In the Hermes gateway, two background threads send the Telegram cards and post
   approved social posts at their time. During a Meta login, a one-time listener waits on `localhost:53682` (10 minutes
@@ -155,7 +161,7 @@ So you know before installing:
 ## Development
 
 ```
-cd tools && npm install && node --test dnsplan.test.mjs dnsrecord.test.mjs oldsite.test.mjs reference.test.mjs
+cd tools && npm install && node --test dnsplan.test.mjs dnsrecord.test.mjs oldsite.test.mjs reference.test.mjs proxy.test.mjs
 ```
 
 The backend is `dashboard/plugin_api.py` (FastAPI routes Hermes mounts at `/api/plugins/site-studio/`); the page is

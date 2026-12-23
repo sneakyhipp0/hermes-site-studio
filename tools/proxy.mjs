@@ -10,11 +10,12 @@
 // frame-ancestors) so the Studio page can show the preview, and injects the
 // element picker / bug recorder. Real visitors never go through this.
 //
+// It answers ONLY on secret host names <token>.localhost given in the STUDIO_HOSTS
+// environment variable (owner preview, bot replays), so other web pages open in the
+// browser cannot read an unpublished site or borrow a session.
+//
 // Server mode extras, because the Studio's preview frame is sandboxed (opaque
 // origin: the browser keeps no cookies or storage for it):
-//   * it answers ONLY on secret host names <token>.localhost given in the
-//     STUDIO_HOSTS environment variable (owner preview, bot replays), so other
-//     web pages or programs on this PC cannot borrow the session;
 //   * cookies are kept HERE, in memory only, one jar per secret host, and
 //     attached to upstream requests, so logging in, the cart and the product
 //     customizer work;
@@ -44,13 +45,13 @@ const CONNECT = REMOTE ? (args[3] || REMOTE.hostname) : null;
 const HOST = '127.0.0.1';
 const LOCAL = `http://${HOST}:${listenPort}`;
 const TOKENS = new Set((process.env.STUDIO_HOSTS || '').split(',').map(x => x.trim()).filter(x => /^[a-z0-9]{24}$/.test(x)));
-if (REMOTE && !TOKENS.size) { console.error('server mode needs STUDIO_HOSTS'); process.exit(2); }
-// Which secret host a request came in on (server mode), or null.
+if (!TOKENS.size) { console.error('STUDIO_HOSTS is missing'); process.exit(2); }
+// Which secret host a request came in on, or null.
 function tokenOf(req) {
   const m = /^([a-z0-9]{24})\.localhost(?::(\d+))?$/.exec(String(req.headers.host || '').toLowerCase());
   return m && TOKENS.has(m[1]) && (!m[2] || Number(m[2]) === listenPort) ? m[1] : null;
 }
-const baseFor = token => (token ? `http://${token}.localhost:${listenPort}` : LOCAL);
+const baseFor = token => `http://${token}.localhost:${listenPort}`;
 const MEDIA_PREFIX = '/__site-studio/media/';
 const MEDIA_TYPES = { '.png': 'image/png', '.webm': 'video/webm', '.json': 'application/json' };
 
@@ -295,7 +296,7 @@ function localRequestHeaders(headers) {
   return h;
 }
 
-function localRequest(req, res) {
+function localRequest(req, res, token) {
   const wantsHtml = req.method === 'GET' && /text\/html/.test(req.headers.accept || '');
   const headers = localRequestHeaders(req.headers);
   if (wantsHtml) {
@@ -314,8 +315,8 @@ function localRequest(req, res) {
       // Resolve relative redirects against the full request URL (not the server root).
       try { dest = new URL(String(out.location), `http://${HOST}:${targetPort}${req.url}`); } catch { /* malformed */ }
       if (dest && (dest.origin === `http://${HOST}:${targetPort}` || dest.origin === `http://localhost:${targetPort}`)) {
-        out.location = LOCAL + dest.pathname + dest.search + dest.hash;
-      } else if (!dest || dest.origin !== LOCAL) {
+        out.location = baseFor(token) + dest.pathname + dest.search + dest.hash;
+      } else if (!dest || dest.origin !== baseFor(token)) {
         upRes.resume();
         res.writeHead(409, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         return res.end(`<!doctype html><body style="font:14px system-ui;padding:2rem;color:#444">Studio stopped a redirect that leaves the preview: <code>${String(out.location).replace(/[<&"]/g, c => ({ '<': '&lt;', '&': '&amp;', '"': '&quot;' })[c])}</code>.</body>`);
@@ -357,8 +358,8 @@ const server = http.createServer((req, res) => {
 });
 
 function route(req, res) {
-  const token = REMOTE ? tokenOf(req) : null;
-  if (REMOTE && !token) { res.writeHead(403, { 'content-type': 'text/plain' }); return res.end('Forbidden'); }
+  const token = tokenOf(req);
+  if (!token) { res.writeHead(403, { 'content-type': 'text/plain' }); return res.end('Forbidden'); }
   if (req.url === '/__site-studio/health') { res.writeHead(200, { 'content-type': 'text/plain', 'cache-control': 'no-store' }); return res.end('ok'); }
   // Answer CORS preflights for the "null"-origin frame.
   if (req.method === 'OPTIONS' && req.headers['access-control-request-method']) {
@@ -385,11 +386,12 @@ function route(req, res) {
     req.on('end', () => { storeCookie(jarFor(token), b); res.writeHead(204, { 'access-control-allow-origin': '*' }); res.end(); });
     return;
   }
-  return REMOTE ? remoteRequest(req, res, token) : localRequest(req, res);
+  return REMOTE ? remoteRequest(req, res, token) : localRequest(req, res, token);
 }
 
 if (!REMOTE) {
   server.on('upgrade', (req, socket, head) => {
+    if (!tokenOf(req)) return socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
     const up = net.connect(targetPort, HOST, () => {
       const headers = localRequestHeaders(req.headers);
       let raw = `${req.method} ${req.url} HTTP/1.1\r\n`;

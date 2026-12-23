@@ -6,9 +6,9 @@ project folders listed in $HERMES_HOME/site-studio/projects.json.
 Agents: Claude Code is the lead designer, Codex the second opinion, and an optional
 local model (any OpenAI-compatible server, through OpenCode) for bulk fixes. Codex
 reviews UI work Claude wrote; Claude reviews everything else. Commits happen only
-from the owner's explicit Commit click. With the subscription_only setting on,
-provider API keys are removed from the agents' environment so they run on the
-owner's subscription logins only.
+from the owner's explicit Commit click. Programs Site Studio starts get a short list
+of environment variables (_ENV_KEEP), never Hermes' keys: the agents run on the owner's
+own logins unless the agent_api_keys setting is switched on.
 
 Settings live under plugins.entries.site-studio.settings in config.yaml (declared in
 plugin.yaml's config_schema, so Desktop's Plugins page can edit them); see ss_setting.
@@ -174,21 +174,52 @@ def _write_json(path: Path, value) -> None:
     os.replace(tmp, path)
 
 
-def _clean_env(extra: dict | None = None, drop_keys: bool = True) -> dict:
-    env = dict(os.environ)
-    for k in list(env):
-        if k == "CLAUDECODE" or k.startswith("CLAUDE_CODE_"):
-            env.pop(k)
-        # subscription_only: agents must use the owner's subscription logins, never provider API keys.
-        if drop_keys and k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-                               "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY") and ss_setting("subscription_only", False):
-            env.pop(k)
+# What a program needs to run at all: where Windows, the user's folders and other programs are, the language, and how
+# to reach the internet. Everything else in Hermes' environment (every provider's and plugin's keys) stays out.
+_ENV_KEEP = {
+    "PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "OS", "TEMP", "TMP", "TMPDIR",
+    "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HOME", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "ALLUSERSPROFILE", "PUBLIC",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
+    "USERNAME", "USERDOMAIN", "COMPUTERNAME", "USER", "LOGNAME", "SHELL",
+    "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER",
+    "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "TZ", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "PLAYWRIGHT_BROWSERS_PATH",
+}
+# Where git and ssh find the owner's own login (a running agent program, never a key itself).
+_ENV_GIT = {"SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_SSH", "GIT_SSH_COMMAND", "GH_CONFIG_DIR"}
+# Where the agents' own programs keep their sign-in (folders, not keys), and Git Bash for Claude Code on Windows.
+_ENV_AGENT = {"CLAUDE_CONFIG_DIR", "CLAUDE_CODE_GIT_BASH_PATH", "CODEX_HOME"}
+# Passed to one agent only, and only with the agent_api_keys setting on.
+_AGENT_KEYS = {"claude": {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"},
+               "codex": {"OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY"}}
+
+
+def _env_only(names: set) -> dict:
+    return {k: v for k, v in os.environ.items() if k.upper() in names}
+
+
+def _clean_env(extra: dict | None = None) -> dict:
+    """The environment for node, npm, the site's own scripts and Site Studio's tools."""
+    env = _env_only(_ENV_KEEP)
     env["NEXT_TELEMETRY_DISABLED"] = "1"
     env["PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD"] = "1"
     env["SITE_STUDIO_BROWSER"] = str(ss_setting("browser", "msedge")).strip() or "msedge"   # tools/*.mjs: Playwright channel
     if extra:
         env.update(extra)
     return env
+
+
+def _agent_env(agent: str, extra: dict | None = None) -> dict:
+    """The same for Claude Code or Codex. Their API keys are passed only when the owner switched agent_api_keys on."""
+    names = _ENV_AGENT | (_AGENT_KEYS[agent] if ss_setting("agent_api_keys", False) is True else set())
+    return _clean_env({**_env_only(names), **(extra or {})})
+
+
+def _git_env() -> dict:
+    """For git, gh, Vercel and ssh: they use the owner's own logins (gh auth login, vercel login, ssh keys)."""
+    return {**_env_only(_ENV_KEEP | _ENV_GIT), "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 
 
 def _popen(cmd: list[str], cwd: str, log: Path | None = None, env: dict | None = None, stdin: bool = False):
@@ -205,7 +236,7 @@ def _kill_tree(pid: int | None) -> None:
     if not pid:
         return
     if WIN:
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW)
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW, env=_git_env())
     else:
         try:
             os.killpg(pid, 9)
@@ -215,7 +246,7 @@ def _kill_tree(pid: int | None) -> None:
 
 def _git(p: dict, *args: str, env: dict | None = None, check: bool = True) -> str:
     r = subprocess.run(["git", "-c", "core.quotepath=off", *args], cwd=p["path"], capture_output=True,
-                       text=True, encoding="utf-8", errors="replace", env=env, creationflags=NO_WINDOW)
+                       text=True, encoding="utf-8", errors="replace", env=env or _git_env(), creationflags=NO_WINDOW)
     if check and r.returncode != 0:
         raise HTTPException(500, f"git {args[0]} failed: {r.stderr.strip()[:300]}")
     return r.stdout
@@ -230,7 +261,7 @@ def _snapshot(p: dict) -> str:
     written through a private index so the project's real index is untouched."""
     idx = p["dir"] / "snap.index"
     idx.unlink(missing_ok=True)
-    env = {**os.environ, "GIT_INDEX_FILE": str(idx)}
+    env = {**_git_env(), "GIT_INDEX_FILE": str(idx)}
     _git(p, "add", "-A", env=env)
     tree = _git(p, "write-tree", env=env).strip()
     idx.unlink(missing_ok=True)
@@ -281,6 +312,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# Every request that carries a key goes through this one, so a redirect can never take the key to another server.
 _NO_REDIRECT = urllib.request.build_opener(_NoRedirect)
 
 
@@ -357,9 +389,9 @@ def _ssh(p: dict, script: str, timeout: int = 180, data: bytes | None = None) ->
     base = [SSH, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", p["remote"]["ssh"]]
     if data is None:
         return subprocess.run(base + ["bash -s"], input=(BASH_LIB + script).encode() + b"\n",
-                              capture_output=True, timeout=timeout, creationflags=NO_WINDOW)
+                              capture_output=True, timeout=timeout, creationflags=NO_WINDOW, env=_git_env())
     return subprocess.run(base + ["bash -c " + shlex.quote(BASH_LIB + script)], input=data,
-                          capture_output=True, timeout=timeout, creationflags=NO_WINDOW)
+                          capture_output=True, timeout=timeout, creationflags=NO_WINDOW, env=_git_env())
 
 
 def _out(r: subprocess.CompletedProcess) -> str:
@@ -940,8 +972,9 @@ def _do_remote_checks(p: dict, job: "Job", body: dict) -> None:
     job.emit("done", f"Evidence saved in {p['dir'] / 'checks' / stamp}")
 
 
-# Preview access for server projects: the proxy only answers requests whose Host
-# is one of two secret *.localhost names, each with its OWN cookie jar:
+# Preview access: the proxy only answers requests whose Host is one of two secret
+# *.localhost names, so no other web page open in the browser can read an unpublished
+# site. For server projects each name also has its OWN cookie jar:
 #   owner  - the Studio preview (your logins live here)
 #   bot    - screenshots, replays and checks (never logged in)
 def _tokens(p: dict) -> dict:
@@ -955,12 +988,23 @@ def _tokens(p: dict) -> dict:
     return t
 
 
-def _owner_base(p: dict) -> str:
-    return f"http://{_tokens(p)['owner']}.localhost:{p['previewPort']}" if _is_remote(p) else f"http://127.0.0.1:{p['previewPort']}"
+def _owner_base(p: dict, port: int | None = None) -> str:
+    return f"http://{_tokens(p)['owner']}.localhost:{port or p['previewPort']}"
 
 
-def _bot_base(p: dict) -> str:
-    return f"http://{_tokens(p)['bot']}.localhost:{p['previewPort']}" if _is_remote(p) else f"http://127.0.0.1:{p['previewPort']}"
+def _bot_base(p: dict, port: int | None = None) -> str:
+    return f"http://{_tokens(p)['bot']}.localhost:{port or p['previewPort']}"
+
+
+def _proxy_env(p: dict) -> dict:
+    t = _tokens(p)
+    return _clean_env({"STUDIO_HOSTS": f"{t['owner']},{t['bot']}"})
+
+
+def _proxy_ok(p: dict, port: int | None = None) -> bool:
+    """The preview proxy answers on the secret name and only there (one left running by an older version answers anyone)."""
+    health = "/__site-studio/health"
+    return _http_ok(_bot_base(p, port) + health) and not _http_ok(f"http://127.0.0.1:{port or p['previewPort']}{health}")
 
 
 # ---------------------------------------------------------------- jobs
@@ -1229,12 +1273,12 @@ def _run_claude(p: dict, job: Job, prompt: str, resume: str | None) -> None:
             if ev.get("is_error"):
                 job.emit("error", job.result or "Claude reported an error.")
 
-    code = _stream(job, cmd, p["path"], _clean_env(), prompt, parse, 30 * 60)
+    code = _stream(job, cmd, p["path"], _agent_env("claude"), prompt, parse, 30 * 60)
     if code != 0 and resume and not job.cancelled and not job.files:
         # A stale or missing session id: start a fresh conversation once.
         _set_session(p, "claude", None)
         job.emit("log", "Previous conversation could not be resumed; starting a new one.")
-        _stream(job, cmd[:-2], p["path"], _clean_env(), prompt, parse, 30 * 60)
+        _stream(job, cmd[:-2], p["path"], _agent_env("claude"), prompt, parse, 30 * 60)
 
 
 def _run_codex(p: dict, job: Job, prompt: str, images: list, sandbox: str = "workspace-write") -> None:
@@ -1260,7 +1304,7 @@ def _run_codex(p: dict, job: Job, prompt: str, images: list, sandbox: str = "wor
         elif ev.get("type") == "error":
             job.emit("error", ev.get("message", "Codex error"))
 
-    _stream(job, cmd, p["path"], _clean_env(), prompt, parse, 30 * 60)
+    _stream(job, cmd, p["path"], _agent_env("codex"), prompt, parse, 30 * 60)
 
 
 def _run_qwen(p: dict, job: Job, prompt: str, images: list, cont: bool) -> None:
@@ -1706,7 +1750,7 @@ def _reroll_take_back_check(p: dict, rec: dict) -> str | None:
 
 def _tree_blob(p: dict, tree: str, rel: str) -> str | None:
     """Git's id of rel in a snapshot tree (None: not in it)."""
-    r = subprocess.run(["git", "ls-tree", "-z", tree, "--", rel], cwd=p["path"], capture_output=True, creationflags=NO_WINDOW)
+    r = subprocess.run(["git", "ls-tree", "-z", tree, "--", rel], cwd=p["path"], capture_output=True, creationflags=NO_WINDOW, env=_git_env())
     if r.returncode != 0:
         raise HTTPException(500, f"Could not read Studio's snapshot for {rel}.")
     for e in r.stdout.split(b"\0"):
@@ -1721,7 +1765,7 @@ def _local_blob(p: dict, rel: str) -> str | None:
     f = Path(p["path"]) / rel
     if not f.is_file() or f.is_symlink():
         return None
-    r = subprocess.run(["git", "hash-object", "--", rel], cwd=p["path"], capture_output=True, text=True, creationflags=NO_WINDOW)
+    r = subprocess.run(["git", "hash-object", "--", rel], cwd=p["path"], capture_output=True, text=True, creationflags=NO_WINDOW, env=_git_env())
     if r.returncode != 0:
         raise HTTPException(500, f"Could not read {rel}.")
     return r.stdout.strip()
@@ -1748,7 +1792,7 @@ def _plain_path(p: dict, rel: str) -> str | None:
 def _file_blob(p: dict, rel: str, f: Path) -> str:
     """Git's id of file f as if it were rel (rel's line-ending settings), the way a snapshot stores it."""
     r = subprocess.run(["git", "hash-object", f"--path={rel}", "--", str(f)], cwd=p["path"], capture_output=True, text=True,
-                       creationflags=NO_WINDOW)
+                       creationflags=NO_WINDOW, env=_git_env())
     if r.returncode != 0:
         raise HTTPException(500, f"Could not read {rel}.")
     return r.stdout.strip()
@@ -1773,7 +1817,7 @@ def _takeback_dir(p: dict, job: Job) -> Path:
     never deleted by the take-back, so even a write made through a file handle that was already open is not lost.
     The newest 20 take-backs are kept."""
     r = subprocess.run(["git", "rev-parse", "--absolute-git-dir", "--show-toplevel"], cwd=p["path"], capture_output=True,
-                       text=True, encoding="utf-8", errors="strict", creationflags=NO_WINDOW)  # git prints paths in UTF-8
+                       text=True, encoding="utf-8", errors="strict", creationflags=NO_WINDOW, env=_git_env())  # git prints paths in UTF-8
     # exactly two lines, split only on git's own "\n" (a folder name may hold other line-break characters)
     lines = r.stdout[:-1].split("\n") if r.returncode == 0 and r.stdout.endswith("\n") else []
     if len(lines) != 2 or not all(lines):
@@ -2221,7 +2265,7 @@ def _do_review(p: dict, job: Job, body: dict) -> None:
                 job.result = ev.get("result") or ""
                 job.emit("say", job.result)
 
-        _stream(job, cmd, p["path"], _clean_env(), brief, parse, 20 * 60)
+        _stream(job, cmd, p["path"], _agent_env("claude"), brief, parse, 20 * 60)
     out = Path(p["dir"]) / "reviews"
     out.mkdir(exist_ok=True)
     (out / f"{time.strftime('%Y%m%d-%H%M%S')}-{reviewer}.md").write_text(job.result or "", encoding="utf-8")
@@ -2269,10 +2313,6 @@ def _save_preview(p: dict, rec: dict | None, archive: bool = False) -> None:
         data["past"] = (data.get("past") or [])[-19:] + [data["current"]]
     data["current"] = rec
     _write_json(_previews_file(p), data)
-
-
-def _git_env() -> dict:
-    return {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 
 
 def _run(cmd: list[str], cwd: str, timeout: int = 120) -> subprocess.CompletedProcess:
@@ -2374,7 +2414,7 @@ def _fix_authors(p: dict, job: Job, base: str) -> None:
     r = subprocess.run(["git", "rebase", base, "--exec", "git commit --amend --no-edit --reset-author --no-verify"],
                        cwd=p["path"], capture_output=True, text=True, env=env, creationflags=NO_WINDOW)
     if r.returncode != 0:
-        subprocess.run(["git", "rebase", "--abort"], cwd=p["path"], capture_output=True, creationflags=NO_WINDOW)
+        subprocess.run(["git", "rebase", "--abort"], cwd=p["path"], capture_output=True, creationflags=NO_WINDOW, env=_git_env())
         raise HTTPException(500, f"Could not re-sign the commits: {(r.stderr or r.stdout).strip()[:300]}")
 
 
@@ -2948,13 +2988,34 @@ def _preview_state(p: dict) -> dict:
     if _is_remote(p):
         up = _http_ok(_bot_base(p) + "/__site-studio/health")
         return {"running": up, "ready": up, "url": _owner_base(p), "managed": _proc_alive(procs.get("proxy")), "remote": True}
-    url = f"http://127.0.0.1:{p['previewPort']}"
     running = _proc_alive(procs.get("dev")) or _http_ok(f"http://127.0.0.1:{p['devPort']}/")
-    return {"running": running, "ready": running and _http_ok(url + "/"), "url": url,
+    return {"running": running, "ready": running and _proxy_ok(p) and _http_ok(_bot_base(p) + "/"), "url": _owner_base(p),
             "managed": _proc_alive(procs.get("dev"))}
 
 
 # ---------------------------------------------------------------- first-run setup
+
+def _starter_download(repo: str) -> None:
+    """Site Studio's own starter comes at the exact commit this release was checked with (its scripts run on this PC);
+    a starter_repo the owner chose comes as it is today. Downloaded next to its folder and moved in when complete."""
+    STARTER.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="starter-", dir=STARTER.parent) as tmp:
+        new = Path(tmp) / "starter"
+        if repo == STARTER_REPO:
+            new.mkdir()
+            steps = [["init", "-q", "-b", "main"], ["remote", "add", "origin", repo],
+                     ["fetch", "-q", "--depth", "1", "origin", STARTER_COMMIT], ["reset", "-q", "--hard", STARTER_COMMIT]]
+        else:
+            steps = [["clone", "-q", "--depth", "1", repo, str(new)]]
+        for step in steps:
+            r = subprocess.run(["git", *step], cwd=str(new if new.exists() else tmp), capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=600, env=_git_env(), creationflags=NO_WINDOW)
+            if r.returncode != 0:
+                raise HTTPException(502, "Could not download the site starter: " + (r.stderr or r.stdout).strip()[-400:])
+        if STARTER.exists():
+            STARTER.rmdir()          # empty: checked by the caller
+        os.replace(new, STARTER)
+
 
 def _npm(*args: str) -> list[str]:
     return ["cmd.exe", "/c", "npm", *args] if WIN else ["npm", *args]
@@ -2965,7 +3026,7 @@ def _setup_items() -> list[dict]:
     gh_ok = False
     if GH:
         try:
-            gh_ok = subprocess.run([GH, "auth", "status"], capture_output=True, timeout=30, creationflags=NO_WINDOW).returncode == 0
+            gh_ok = subprocess.run([GH, "auth", "status"], capture_output=True, timeout=30, creationflags=NO_WINDOW, env=_git_env()).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             gh_ok = False
     lbl = _local_label()
@@ -3035,11 +3096,7 @@ def setup_run(body: dict = Body(...)):
             repo = str(ss_setting("starter_repo", "")).strip() or STARTER_REPO
             if not re.match(r"^(https://|git@)[\w.@:/~-]+$", repo):
                 raise HTTPException(400, "The starter_repo setting is not a Git address.")
-            STARTER.parent.mkdir(parents=True, exist_ok=True)
-            r = subprocess.run(["git", "clone", "--depth", "1", repo, str(STARTER)], capture_output=True, text=True,
-                               encoding="utf-8", errors="replace", timeout=600, env=_git_env(), creationflags=NO_WINDOW)
-            if r.returncode != 0:
-                raise HTTPException(502, "Could not download the site starter: " + (r.stderr or r.stdout).strip()[-400:])
+            _starter_download(repo)
     except subprocess.TimeoutExpired:
         raise HTTPException(504, "That took too long and was stopped. Try again.") from None
     finally:
@@ -3302,11 +3359,10 @@ def preview_start(body: dict = Body(...)):
                 # A proxy left from an older backend (different secret) is replaced.
                 _kill_port_owner(int(p["previewPort"]), "proxy.mjs")
                 (p["dir"] / "recordings").mkdir(exist_ok=True)
-                t = _tokens(p)
                 procs["proxy"] = _popen([NODE, str(TOOLS / "proxy.mjs"), str(p["previewPort"]), p["remote"]["origin"],
                                          str(p["dir"] / "recordings"), p["remote"].get("connect", "")],
                                         str(TOOLS), log=p["dir"] / "proxy.log",
-                                        env=_clean_env({"STUDIO_HOSTS": f"{t['owner']},{t['bot']}"}))
+                                        env=_proxy_env(p))
         for _ in range(20):
             if _http_ok(_bot_base(p) + "/__site-studio/health"):
                 break
@@ -3321,11 +3377,12 @@ def preview_start(body: dict = Body(...)):
                 raise HTTPException(400, "This project has no node_modules/next; run npm install first.")
             procs["dev"] = _popen([NODE, str(next_bin), "dev", "--hostname", "127.0.0.1", "--port", str(p["devPort"])],
                                   p["path"], log=p["dir"] / "dev.log")
-        if not _proc_alive(procs.get("proxy")) and not _http_ok(f"http://127.0.0.1:{p['previewPort']}/"):
+        if not _proc_alive(procs.get("proxy")) and not _proxy_ok(p):
+            _kill_port_owner(int(p["previewPort"]), "proxy.mjs")   # one left from an older version, without the secret name
             (p["dir"] / "recordings").mkdir(exist_ok=True)
             procs["proxy"] = _popen([NODE, str(TOOLS / "proxy.mjs"), str(p["previewPort"]), str(p["devPort"]),
                                      str(p["dir"] / "recordings")],
-                                    str(TOOLS), log=p["dir"] / "proxy.log")
+                                    str(TOOLS), log=p["dir"] / "proxy.log", env=_proxy_env(p))
     return _preview_state(p)
 
 
@@ -3936,7 +3993,7 @@ def _tree_file(p: dict, tree: str, rel: str) -> bytes | None:
     """Exact bytes of rel in a snapshot tree; None ONLY if git confirms the path
     is not in that tree. Any read problem raises instead of meaning "absent"."""
     ls = subprocess.run(["git", "ls-tree", "-z", tree, "--", rel], cwd=p["path"], capture_output=True,
-                        creationflags=NO_WINDOW)
+                        creationflags=NO_WINDOW, env=_git_env())
     if ls.returncode != 0:
         raise HTTPException(500, f"Could not read Studio's snapshot for {rel}; nothing was changed.")
     entries = [e for e in ls.stdout.split(b"\0") if e]
@@ -3946,7 +4003,7 @@ def _tree_file(p: dict, tree: str, rel: str) -> bytes | None:
     if b" blob " not in match[0].split(b"\t", 1)[0]:
         raise HTTPException(409, f"{rel} is not a regular file in Studio's snapshot; refused.")
     r = subprocess.run(["git", "cat-file", "blob", f"{tree}:{rel}"], cwd=p["path"], capture_output=True,
-                       creationflags=NO_WINDOW)
+                       creationflags=NO_WINDOW, env=_git_env())
     if r.returncode != 0:
         raise HTTPException(500, f"Could not read the earlier version of {rel}; nothing was changed.")
     return r.stdout
@@ -4767,7 +4824,7 @@ def _rb_agent(p: dict, job: Job, prompt: str, resume: str | None, agent: str = "
                 failed["v"] = ev.get("result") or "Claude reported an error."
                 job.emit("error", failed["v"])
 
-    code = _stream(job, cmd, str(_rb_dir(p)), _clean_env(), prompt, parse, 40 * 60)
+    code = _stream(job, cmd, str(_rb_dir(p)), _agent_env("claude"), prompt, parse, 40 * 60)
     if code != 0 and not failed["v"]:
         errs = [e["text"] for e in job.events if e["kind"] == "error"]
         failed["v"] = errs[-2] if len(errs) >= 2 else (errs[-1] if errs else f"exited with code {code}")
@@ -4845,7 +4902,8 @@ def _rb_start_servers(p: dict, st: dict) -> str | None:
     with _lock:
         procs = _procs.setdefault(p["id"], {})
         pids = st.setdefault("pids", {})
-        both_ours = _rb_owned_alive(pids.get("server")) and _rb_owned_alive(pids.get("proxy"))
+        both_ours = (_rb_owned_alive(pids.get("server")) and _rb_owned_alive(pids.get("proxy"))
+                     and (_proc_alive(procs.get("rb-proxy")) or _proxy_ok(p, st.get("proxyPort"))))
         if not both_ours:
             # Anything half-running from before is ours to stop (verified by pid + start time); new ports after.
             _rb_stop_servers(p, st)
@@ -4855,7 +4913,8 @@ def _rb_start_servers(p: dict, st: dict) -> str | None:
             procs["rb-server"] = _popen([NODE, str(next_bin), "start", "--hostname", "127.0.0.1", "--port", str(srv_port)],
                                         str(copy), log=p["dir"] / "rebuild-server.log", env=_rb_env(p))
             procs["rb-proxy"] = _popen([NODE, str(TOOLS / "proxy.mjs"), str(prx_port), str(srv_port),
-                                        str(p["dir"] / "recordings")], str(TOOLS), log=p["dir"] / "rebuild-proxy.log")
+                                        str(p["dir"] / "recordings")], str(TOOLS), log=p["dir"] / "rebuild-proxy.log",
+                                       env=_proxy_env(p))
             st["pids"] = {"server": _rb_proc_ident(procs["rb-server"].pid), "proxy": _rb_proc_ident(procs["rb-proxy"].pid)}
             # On disk straight away, so a Hermes restart cannot leave servers nobody can identify.
             _rb_save(p, st)
@@ -5078,8 +5137,8 @@ def _rb_public(p: dict) -> dict | None:
         out["events"] = job.public()["events"][-12:]
     pids = st.get("pids") or {}
     up = (bool(st.get("proxyPort")) and _rb_owned_alive(pids.get("proxy")) and _rb_owned_alive(pids.get("server"))
-          and _http_ok(f"http://127.0.0.1:{st['serverPort']}/"))
-    out["previewUrl"] = f"http://127.0.0.1:{st['proxyPort']}" if up else None
+          and _http_ok(f"http://127.0.0.1:{st['serverPort']}/") and _proxy_ok(p, st["proxyPort"]))
+    out["previewUrl"] = _owner_base(p, st["proxyPort"]) if up else None
     out["mediaPath"] = f"rebuild/{st['id']}"
     return out
 
@@ -5240,6 +5299,7 @@ def rebuild_keep(body: dict = Body(...)):
 STARTER = Path(os.environ.get("SITE_STUDIO_STARTER") or str(ss_setting("starter_folder", "")).strip() or (DATA / "site-starter"))
 SITES_ROOT = Path(os.environ.get("SITE_STUDIO_SITES") or str(ss_setting("sites_folder", "")).strip() or (Path.home() / "Projects"))
 STARTER_REPO = "https://github.com/sneakyhipp0/hermes-site-starter.git"   # setting starter_repo overrides it
+STARTER_COMMIT = "f302c122133fbf0df00e42e2408d81dc126bfe16"   # hermes-site-starter v1.1.0; move it only after checking the new version
 # No SVG uploads: an SVG can carry script that would run on the client's site.
 _NS_IMAGE = re.compile(r"\.(png|jpe?g|webp|avif)$", re.I)
 _NS_MAX_FILE = 8 * 1024 * 1024
@@ -5315,7 +5375,7 @@ def _ns_existing(slug: str) -> dict | None:
     pub = bool(proj and proj.get("publish"))  # connected to GitHub / Vercel in Studio
     try:
         pub = pub or (dest / ".git").exists() and bool(subprocess.run(["git", "-C", str(dest), "remote"], capture_output=True, text=True,
-                                                                     timeout=20, creationflags=NO_WINDOW).stdout.strip())
+                                                                     timeout=20, creationflags=NO_WINDOW, env=_git_env()).stdout.strip())
     except (OSError, subprocess.TimeoutExpired):
         pass
     try:
@@ -5748,7 +5808,7 @@ def _ns_register(job: Job, answers: dict, dest: Path, out: dict) -> None:
     # Use the same author name and email as the site starter's repo for this site's commits.
     for key in ("user.name", "user.email"):
         v = subprocess.run(["git", "config", key], cwd=str(STARTER), capture_output=True, text=True,
-                           creationflags=NO_WINDOW).stdout.strip()
+                           creationflags=NO_WINDOW, env=_git_env()).stdout.strip()
         if v:
             try:
                 _git(p, "config", key, v)
@@ -6356,7 +6416,7 @@ def _ask_agent(agent: str, prompt: str, photos: list, job: Job | None = None, ti
         cmd = [CLAUDE, "-p", "--safe-mode", "--model", _agents()["claude"]["model"], "--tools", "", "--strict-mcp-config",
                "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
         with tempfile.TemporaryDirectory(prefix="ask-") as tmp:
-            code, o, e = run(cmd, tmp, _clean_env({"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}), (json.dumps(message) + "\n").encode("utf-8"))
+            code, o, e = run(cmd, tmp, _agent_env("claude", {"ENABLE_CLAUDEAI_MCP_SERVERS": "false"}), (json.dumps(message) + "\n").encode("utf-8"))
         res: dict = {}
         for line in o.decode("utf-8", "replace").splitlines():
             try:
@@ -6394,7 +6454,7 @@ def _ask_agent(agent: str, prompt: str, photos: list, job: Job | None = None, ti
                    *[x for f in _CODEX_NO_TOOLS for x in ("--disable", f)], "-C", str(work), "-o", str(out)]
             if files:
                 cmd += ["-i", *files]
-            code, o, e = run(cmd, str(work), _clean_env(), prompt.encode("utf-8"))
+            code, o, e = run(cmd, str(work), _agent_env("codex"), prompt.encode("utf-8"))
             reply = out.read_text(encoding="utf-8", errors="replace") if out.exists() else ""
         if code != 0 or not reply.strip():
             raise HTTPException(502, f"Codex did not answer: {e.decode('utf-8', 'replace')[-400:].strip() or 'no answer'}.")
@@ -6816,7 +6876,7 @@ def screenshots_open(body: dict = Body(...)):
     out = _shots_out.get(str(body.get("job") or ""))
     if not out or not out.exists():
         raise HTTPException(404, "Those screenshots are not there any more.")
-    subprocess.Popen(f'explorer.exe /select,"{out}"')  # Explorer needs the path quoted exactly like this
+    subprocess.Popen(f'explorer.exe /select,"{out}"', env=_git_env())  # Explorer needs the path quoted exactly like this
     return {"ok": True}
 
 
@@ -7685,7 +7745,7 @@ def _cf_api(path: str, method: str = "GET", body: dict | None = None, timeout: i
     req = urllib.request.Request(_CF_API + path, method=method, data=None if body is None else json.dumps(body).encode("utf-8"),
                                  headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _NO_REDIRECT.open(req, timeout=timeout) as r:
             data = json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         try:
@@ -8661,7 +8721,7 @@ def _email_resend_read(key: str, domain: str) -> list[dict]:
     def get(path: str):
         req = urllib.request.Request(_RESEND_API + path, headers={"Authorization": f"Bearer {key}", "User-Agent": "site-studio"})
         try:
-            with urllib.request.urlopen(req, timeout=20) as r:
+            with _NO_REDIRECT.open(req, timeout=20) as r:
                 return json.loads(r.read(2_000_000).decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
             try:
@@ -9294,7 +9354,7 @@ def _psi_read(url: str, key: str) -> dict:
     q = urllib.parse.urlencode({"url": url, "strategy": "mobile", "category": "performance", "key": key})
     req = urllib.request.Request(f"{_PSI_API}?{q}", headers={"User-Agent": "SiteStudio/1.0"})
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
+        with _NO_REDIRECT.open(req, timeout=120) as r:
             data = json.loads(r.read(20_000_000) or b"{}")
     except urllib.error.HTTPError as e:
         try:
@@ -9991,7 +10051,7 @@ def _health_fix_published(p: dict, fix: dict) -> bool:
         known = [s for s in shas if _git(p, "cat-file", "-t", s, check=False).strip() == "commit"]
         if known:
             return all(subprocess.run(["git", "merge-base", "--is-ancestor", s, f"origin/{main}"], cwd=p["path"], capture_output=True,
-                                      creationflags=NO_WINDOW).returncode == 0 for s in known)
+                                      creationflags=NO_WINDOW, env=_git_env()).returncode == 0 for s in known)
         ahead, _behind = _ahead_behind(p, main)
         dirty = [l for l in _git(p, "status", "--porcelain", check=False).splitlines() if l[3:].strip().strip('"') not in ("next-env.d.ts", "AGENTS.md")]
         live_at = int((_git(p, "log", "-1", "--format=%ct", f"origin/{main}", check=False).strip() or "0"))
@@ -10654,7 +10714,7 @@ def fixcard_live(pid: str, sha: str) -> bool:
     try:
         _git(p, "fetch", "--quiet", "origin", main, check=False)
         return subprocess.run(["git", "merge-base", "--is-ancestor", sha, f"origin/{main}"], cwd=p["path"], capture_output=True,
-                              creationflags=NO_WINDOW, timeout=60).returncode == 0
+                              creationflags=NO_WINDOW, timeout=60, env=_git_env()).returncode == 0
     except (OSError, subprocess.SubprocessError, HTTPException):
         return False
 
@@ -11632,7 +11692,7 @@ def _sb_agent(job: Job, cwd: Path, prompt: str, resume: str | None) -> tuple[str
             job.result = ev.get("result") or job.result
             if ev.get("is_error"):
                 failed["v"] = ev.get("result") or "Claude reported an error."
-    code = _stream(job, cmd, str(cwd), _clean_env(), prompt, parse, 40 * 60)
+    code = _stream(job, cmd, str(cwd), _agent_env("claude"), prompt, parse, 40 * 60)
     if code != 0 and not failed["v"]:
         failed["v"] = f"Claude stopped (exit code {code})."
     return sid["v"], failed["v"]
@@ -11704,7 +11764,7 @@ def _do_starter_block(p: dict, job: Job, bid: str, label: str, section: str) -> 
     try:
         # the starter's packages, through a junction (tests and the typecheck need them); removed before anything is kept
         subprocess.run(["cmd.exe", "/c", "mklink", "/J", str(wt / "node_modules"), str(STARTER / "node_modules")] if WIN
-                       else ["ln", "-s", str(STARTER / "node_modules"), str(wt / "node_modules")], capture_output=True, creationflags=NO_WINDOW)
+                       else ["ln", "-s", str(STARTER / "node_modules"), str(wt / "node_modules")], capture_output=True, creationflags=NO_WINDOW, env=_git_env())
         ref = wt / ".studio-ref" / "site"
         src = Path(p["path"])
         for rel in ("app", "components", "lib", "tailwind.config.ts", "content/site.json", "design"):
@@ -11941,7 +12001,7 @@ def _meta_call(method: str, path: str, params: dict | None = None, token: str | 
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     req = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with _NO_REDIRECT.open(req, timeout=timeout) as r:
             body = r.read()
         out = json.loads(body or b"{}")
         return out if isinstance(out, dict) else {"data": out}
@@ -12008,18 +12068,10 @@ def _save_secret(name: str, value: str) -> None:
 
 
 def _meta_secret(name: str) -> str:
-    """A Meta key: from Hermes' scope, or straight from the profile's key file when it was saved a moment ago."""
-    v = ""
+    """A Meta key, from Hermes' own key store only ('' when it is not set or this process cannot read it)."""
     try:
-        v = _secret(name)
+        return _secret(name)
     except HTTPException:
-        v = ""
-    if v:
-        return v
-    try:
-        from hermes_cli.config import load_env
-        return str((load_env() or {}).get(name) or "").strip()
-    except Exception:  # noqa: BLE001
         return ""
 
 
@@ -12036,7 +12088,7 @@ def _meta_get(path: str, params: dict, bearer: str | None = None, timeout: int =
     url = f"{_META}/{path.lstrip('/')}?{urllib.parse.urlencode(params)}"
     headers = {"User-Agent": "HermesSiteStudio/1.0", **({"Authorization": f"Bearer {bearer}"} if bearer else {})}
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
+        with _NO_REDIRECT.open(urllib.request.Request(url, headers=headers), timeout=timeout) as r:
             out = json.loads(r.read() or b"{}")
             return out if isinstance(out, dict) else {}
     except urllib.error.HTTPError as e:
@@ -12221,7 +12273,7 @@ def meta_connect(body: dict = Body(default={})):
         _META_LOGIN.clear()
         _META_LOGIN.update(state=state, status="waiting", message="Waiting for you to finish Meta's login in the browser…", at=time.time())
     if not paste:
-        threading.Thread(target=_meta_listen, args=(state,), daemon=True, name="meta-login").start()
+        _thread(_meta_listen, state, name="meta-login").start()   # keeps the request's key scope: the login needs the app's keys
     return {"url": _meta_authorize(_META_PASTE_REDIRECT if paste else _META_REDIRECT, state), "paste": paste}
 
 
@@ -15205,7 +15257,7 @@ def _places_call(method: str, path: str, fields: str, body: dict | None = None) 
                                  headers={"X-Goog-Api-Key": key, "X-Goog-FieldMask": fields, "Content-Type": "application/json",
                                           "User-Agent": "SiteStudio/1.0"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with _NO_REDIRECT.open(req, timeout=30) as r:
             data = json.loads(r.read(2_000_000) or b"{}")
     except urllib.error.HTTPError as e:
         try:
@@ -15230,14 +15282,8 @@ def _places_call(method: str, path: str, fields: str, body: dict | None = None) 
     return data if isinstance(data, dict) else {}
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *a, **k):
-        return None
-
-
 def _places_link(url: str) -> str:
     """Follows a Google share link's redirects (only to Google's own addresses, reading no page) to the full Maps address."""
-    opener = urllib.request.build_opener(_NoRedirect)
     for _ in range(5):
         u = urllib.parse.urlsplit(url)
         if u.scheme != "https" or u.netloc.lower() not in _PLACES_HOPS:  # the address is exactly a Google host: no user, no port
@@ -15245,7 +15291,7 @@ def _places_link(url: str) -> str:
         if u.path.startswith("/maps") or u.query and "placeid=" in u.query.lower() or (u.hostname or "").lower() == "maps.google.com":
             return url
         try:
-            with opener.open(urllib.request.Request(url, headers={"User-Agent": "SiteStudio/1.0"}), timeout=15):
+            with _NO_REDIRECT.open(urllib.request.Request(url, headers={"User-Agent": "SiteStudio/1.0"}), timeout=15):
                 return url  # no redirect: nothing more to follow
         except urllib.error.HTTPError as e:
             loc = e.headers.get("Location") if e.code in (301, 302, 303, 307, 308) else None
