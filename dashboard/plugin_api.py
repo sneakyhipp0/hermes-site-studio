@@ -3113,11 +3113,40 @@ def projects_add(body: dict = Body(...)):
     return {"project": entry, "warnings": warn}
 
 
+_REMOVED_FILE = DATA / "projects-removed.json"
+
+
+def _removed_projects() -> list[dict]:
+    d = _read_json(_REMOVED_FILE, {})
+    return [x for x in (d.get("projects") or []) if isinstance(x, dict)] if isinstance(d, dict) else []
+
+
 def _projects_add_locked(root: Path, path: str, body: dict) -> dict:
     existing = _projects()
     for x in existing:
         if Path(x.get("path", "")).as_posix().lower() == path.lower():
             raise HTTPException(409, f"This folder is already in Site Studio as \"{x.get('name')}\".")
+    # a site that was removed from Studio comes back as it was: same id, so its history, checks and connections return
+    back = next((x for x in _removed_projects() if Path(x.get("path", "")).as_posix().lower() == path.lower()), None)
+    if back:
+        entry = {k: v for k, v in back.items() if k != "removedAt"}
+        if str(body.get("name") or "").strip():
+            entry["name"] = _clip(str(body["name"]).strip(), 60)
+        used = {int(x[k]) for x in existing for k in ("previewPort", "devPort", "checkPort") if x.get(k)}
+        if any(entry.get(k) in used for k in ("previewPort", "devPort", "checkPort")):
+            port = max([4420] + [int(x["previewPort"]) for x in existing if x.get("previewPort")]) + 10
+            while any(q in used or not _port_free(q) for q in (port, port + 1, port + 2)):
+                port += 10
+            entry.update(previewPort=port, devPort=port + 1, checkPort=port + 2)
+        f = DATA / "projects.json"
+        data = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {"projects": []}
+        data.setdefault("projects", []).append(entry)
+        tmp = f.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, f)
+        _write_json(_REMOVED_FILE, {"projects": [x for x in _removed_projects() if x.get("id") != entry["id"]]})
+        entry = {**entry, "restored": True}
+        return entry
     name = _clip(str(body.get("name") or "").strip(), 60) or root.name.replace("-", " ").replace("_", " ").title()
     base_id = re.sub(r"[^a-z0-9]+", "", name.lower())[:24] or "site"
     # Windows cannot make a folder (DATA/<id>) named like a device, whatever number follows.
@@ -3143,6 +3172,68 @@ def _projects_add_locked(root: Path, path: str, body: dict) -> dict:
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     os.replace(tmp, f)
     return entry
+
+
+@router.post("/projects/rename")
+def projects_rename(body: dict = Body(...)):
+    """Renames a site in Site Studio (only the name shown in Studio and in its reports; nothing on the site changes)."""
+    p = _project(body.get("project", ""))
+    name = " ".join(str(body.get("name") or "").split())[:60]
+    if not name:
+        raise HTTPException(400, "Type the new name.")
+    if any(str(x.get("name", "")).lower() == name.lower() and x.get("id") != p["id"] for x in _projects()):
+        raise HTTPException(409, f"Another site in Studio is already called \"{name}\".")
+    _save_project_fields(p["id"], {"name": name})
+    return {"id": p["id"], "name": name}
+
+
+@router.post("/projects/remove")
+def projects_remove(body: dict = Body(...)):
+    """Removes a site from Site Studio's list. Nothing is deleted: the site's folder, its Studio history, checks and
+    connections stay on this PC, and adding the same folder again brings it all back."""
+    p = _project(body.get("project", ""))
+    if body.get("confirm") is not True:
+        raise HTTPException(400, "Confirm first.")
+    with _lock:
+        j = _jobs.get(_active.get(p["id"], ""))
+        if j and j.status == "running":
+            raise HTTPException(409, "A Studio task is still running for this site. Wait for it to finish, then remove it.")
+    try:
+        _preview_stop_now(p)
+    except Exception:  # noqa: BLE001  (nothing running)
+        pass
+    with _autosetup_lock:
+        f = DATA / "projects.json"
+        data = json.loads(f.read_text(encoding="utf-8"))
+        entry = next((x for x in data.get("projects", []) if x.get("id") == p["id"]), None)
+        if not entry:
+            raise HTTPException(404, "That site is not in Studio any more.")
+        data["projects"] = [x for x in data["projects"] if x.get("id") != p["id"]]
+        removed = [x for x in _removed_projects() if x.get("id") != p["id"]] + [{**entry, "removedAt": time.time()}]
+        _write_json(_REMOVED_FILE, {"projects": removed})
+        tmp = f.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, f)
+    return {"removed": p["id"], "name": entry.get("name"), "path": entry.get("path")}
+
+
+@router.get("/projects/removed")
+def projects_removed():
+    """Sites removed from Studio, to bring one back (it returns with its history and connections)."""
+    return {"projects": [{k: x.get(k) for k in ("id", "name", "path", "removedAt")} for x in _removed_projects()]}
+
+
+@router.post("/projects/restore")
+def projects_restore(body: dict = Body(...)):
+    pid = str(body.get("id") or "")
+    back = next((x for x in _removed_projects() if x.get("id") == pid), None)
+    if not back:
+        raise HTTPException(404, "That site is not in the removed list.")
+    root = Path(back.get("path") or "")
+    if not root.is_dir():
+        raise HTTPException(409, f"The site's folder is gone ({root}), so it cannot come back.")
+    with _autosetup_lock:
+        return _projects_add_locked(root, root.as_posix(), {})
 
 
 @router.get("/state")
@@ -11130,11 +11221,20 @@ def report_facts(pid: str, month: str) -> dict:
     pt0, pt1, pd0, pd1 = _month_bounds(prev)
     now = time.time()
     f: dict = {"site": p.get("name") or pid, "month": _month_name(month), "liveUrl": (_gitpub(p) or {}).get("liveUrl")}
-    try:
-        f["visits"] = _vercel_counts(p, t0, min(t1, now))
-        f["visitsMonthBefore"] = _vercel_counts(p, pt0, pt1)
-    except HTTPException as e:
-        f["visitsError"] = str(e.detail)
+    since = _counting_since(p)
+    if not since or since >= t1:
+        f["visitsNotCounted"] = (f"Visitor, form and call counting was not set up yet in this month; it started on "
+                                 f"{time.strftime('%B %d, %Y', time.localtime(since))}." if since else
+                                 "Visitor, form and call counting is not set up on this site yet.")
+    else:
+        try:
+            f["visits"] = _vercel_counts(p, max(t0, since), min(t1, now))
+            if since > t0:
+                f["visitsNote"] = f"Counting started on {time.strftime('%B %d, %Y', time.localtime(since))}, part way through this month."
+            if since <= pt0:
+                f["visitsMonthBefore"] = _vercel_counts(p, pt0, pt1)
+        except HTTPException as e:
+            f["visitsError"] = str(e.detail)
     try:
         daily = _gsc_daily(p, pd0, d1)
         f["googleClicks"] = sum(v for d, v in daily.items() if d0 <= d <= d1)
@@ -11184,6 +11284,22 @@ def _studio_name() -> str:
     return " ".join(str(ss_setting("studio_name", "") or "").split())[:60]
 
 
+def _counting_since(p: dict) -> float | None:
+    """When visitor counting began on the live site: the first live commit with the counting code (or when Web
+    Analytics was switched on in Studio, if later). None when it is not live."""
+    cfg = _gitpub(p) or {}
+    try:
+        out = _git(p, "log", f"origin/{cfg.get('branch', 'main')}", "--format=%ct", "-S", "@vercel/analytics", "--", "package.json", check=False)
+        stamps = [int(x) for x in out.split() if x.isdigit()]
+    except (HTTPException, ValueError):
+        stamps = []
+    if not stamps:
+        return None
+    code = float(min(stamps))
+    on = float(((_read_json(_traffic_file(p), {}) or {}).get("analyticsOn") or {}).get("at") or 0)
+    return max(code, on) if on else code
+
+
 def report_draft(pid: str, month: str | None = None) -> dict:
     """Claude writes the month's client report from report_facts only; kept as reports/<month>.md (and its facts)."""
     p = _project(pid)
@@ -11202,8 +11318,8 @@ def report_draft(pid: str, month: str | None = None) -> dict:
         "Work done on the site, Google reviews and posts, Social media.\n"
         "- Use only the numbers and facts below. Compare with the month before only where both numbers are given. Never invent "
         "numbers, rankings, reasons, promises or advice that the facts do not support.\n"
-        "- If a part says it could not be read or is not counted yet, say so in one plain sentence (for example that visitor "
-        "counting started on a date), never guess a number.\n"
+        "- If a part says it could not be read or is not counted yet (visitsNotCounted, visitsNote), say exactly that in one plain "
+        "sentence, never a zero or a guessed number.\n"
         "- Describe the work done in plain words (\"fixed a broken link on the contact page\"), not commit messages.\n"
         "- End with one line inviting them to reply with any questions.\n\n"
         f"The facts (JSON):\n{json.dumps(facts, indent=1)}\n\nReply with the report text only."
@@ -14393,8 +14509,8 @@ def _gbp_merge(spans: list[str]) -> str:
     for sp in spans:
         a, b = sp.split("-")
         ma, mb = int(a[:2]) * 60 + int(a[3:]), int(b[:2]) * 60 + int(b[3:])
-        if mb == 0:
-            mb = 1440  # closes at midnight
+        if mb in (0, 1439):
+            mb = 1440  # closes at midnight (23:59 and 00:00 both mean "until midnight")
         if mb <= ma:
             overnight.append(sp)  # past midnight: kept as written
         else:
@@ -14913,7 +15029,8 @@ def _gbp_findings(prof: dict, site: dict) -> list[dict]:
                     "Press \"Ask the site editor\".")
                 details.append("add opening hours (openingHoursSpecification)")
             else:
-                diff = [f"{d}: site {_gbp_hours_text(sh[d])}, Google {_gbp_hours_text(prof['hours'][d])}" for d in _GBP_DAYS if sh.get(d) != prof["hours"][d]]
+                same = lambda a, b: str(a or "").replace("-23:59", "-00:00") == str(b or "").replace("-23:59", "-00:00")
+                diff = [f"{d}: site {_gbp_hours_text(sh[d])}, Google {_gbp_hours_text(prof['hours'][d])}" for d in _GBP_DAYS if not same(sh.get(d), prof["hours"][d])]
                 if diff:
                     add("warn", "Opening hours are different on the site", "", "If Google's hours are right, press \"Ask the site editor\". If not, fix them in your Business Profile.", diff)
                     details.append("set the opening hours to the profile's (openingHoursSpecification)")
@@ -16105,6 +16222,35 @@ def _health_after_golive(p: dict) -> bool:
     return True
 
 
+_GBP_REREAD: dict[str, float] = {}
+
+
+def _newest_change(p: dict, changes: list | None) -> float:
+    """When the newest unsaved change in the folder was made (0 when there is none)."""
+    best = 0.0
+    for c in (changes or [])[:200]:
+        try:
+            best = max(best, os.path.getmtime(Path(p["path"]) / c["path"]))
+        except (OSError, KeyError, TypeError):
+            continue
+    return best
+
+
+def _gbp_reread_bg(p: dict) -> None:
+    """Reads the site again for the Business Profile check, in the background, at most every 10 minutes (only when
+    the preview is already running: Studio never starts it by itself)."""
+    if time.time() - _GBP_REREAD.get(p["id"], 0) < 600 or p["id"] in _GBP_BUSY:
+        return
+    _GBP_REREAD[p["id"]] = time.time()
+
+    def go() -> None:
+        try:
+            gbp_read({"project": p["id"], "auto": True})
+        except Exception:  # noqa: BLE001  (preview stopped: it is read again once it runs)
+            pass
+    _thread(go, name=f"gbp-reread-{p['id']}").start()
+
+
 def _next_one(fix: dict | None, items: list[dict]) -> dict | None:
     """The fix-all request, or the only finding's own request."""
     if fix:
@@ -16139,6 +16285,20 @@ def _every_changed_at(p: dict) -> float | None:
 
 
 _SEO_END = "\n\nChange nothing else on the site. When done, I will press \"Check again\" in SEO basics."
+
+
+def _publish_fact(p: dict) -> str:
+    """One sentence for the editor about what is and is not live, so it never guesses."""
+    try:
+        n = len(_uncommitted(p))
+        st = _git_state(p) if not _is_remote(p) and _gitpub(p) else {}
+        ahead = int(st.get("ahead") or 0)
+    except Exception:  # noqa: BLE001
+        return "Studio could not read the folder's publishing state just now."
+    if not n and not ahead:
+        return "Fact from Studio: this site's folder has no unsaved or unpublished changes; everything in it is live."
+    bits = ([f"{n} unsaved file change{'s' if n != 1 else ''}"] if n else []) + ([f"{ahead} saved change{'s' if ahead != 1 else ''} not live yet"] if ahead else [])
+    return f"Fact from Studio: this site's folder has {' and '.join(bits)}; the owner publishes them from the Next card."
 
 
 def _next_everything(p: dict, health_fix: dict | None, gbp_fix: dict | None, g: dict | None) -> dict | None:
@@ -16214,6 +16374,8 @@ def _next_everything(p: dict, health_fix: dict | None, gbp_fix: dict | None, g: 
                 "for the same change, make it once. For a page's Google title and description follow the SEO basics part, which was checked "
                 "against the site's current code. Where an item says to leave something and tell me, do that. Change nothing beyond these items.\n\n"
                 + "\n\n".join(f"## {name}\n\n{ask}" for name, _, ask in sections)
+                + f"\n\n{_publish_fact(p)} If something already matches, say so in one line and move on; do not guess about "
+                "commits, publishing or what the live site shows (Studio checks those itself)."
                 + "\n\nWhen done, list what you changed and anything you left for me.")
     out = {"count": sum(n for _, n, _ in parts), "sections": [{"name": name.split(" (")[0], "count": n} for name, n, _ in parts],
            "ask": build(parts) if parts else None, "stale": stale, "urgent": urgent}
@@ -16564,7 +16726,12 @@ def _next_view(p: dict, changes: list | None = None, git: dict | None = None, au
         saved = _read_json(_gbp_file(p), {})
         prof = saved.get("profile") if isinstance(saved.get("profile"), dict) else None
         site = saved.get("site") if isinstance(saved.get("site"), dict) else None
-        if prof and site:
+        changed_at = max(_every_changed_at(p) or 0, _newest_change(p, changes))
+        if prof and site and changed_at and float(site.get("at") or 0) < changed_at:
+            gbp = "rechecking"   # the site changed after Studio last read it: no fix is offered from the old read
+            if auto:
+                _gbp_reread_bg(p)
+        elif prof and site:
             gf = [f for f in _gbp_findings(prof, site) if f.get("level") != "ok"]
             gfix = _next_one(_gbp_fix_all(gf), gf)
             gbp = "differs" if gfix else "matches"

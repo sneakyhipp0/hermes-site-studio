@@ -19,6 +19,8 @@ agent beside it, plus the checks, publishing and Google tools a site needs after
 - **Google**: Search Console suggestions, your Google Business Profile compared with the site (name, phone, hours),
   reviews with drafted replies, profile numbers, and a helper that asks a client for access to their profile.
 - **Next for this site**: one card that says what to do next, so the whole routine is a few presses.
+- **Manage site** (the gear next to the site list): rename a site, or remove it from Studio's list without deleting
+  anything; adding the same folder again brings back its history and connections.
 - **Telegram approvals** (through Hermes' Telegram connection): fixes the daily site doctor prepared, drafted replies
   to new Google reviews, Google posts for a site's specials, seasonal blog posts and social posts each arrive as a
   card with Publish / Approve, Edit (reply to the card with a change) and Skip.

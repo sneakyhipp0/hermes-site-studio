@@ -1283,8 +1283,12 @@ function BrandDialog({ ctx, open, initialName, project, onClose, onSaved }) {
   const netsOf = h => (h?.nets || [])
   const core = netsOf(pick).filter(n => CORE.includes(n.id))
   const others = netsOf(pick).filter(n => !CORE.includes(n.id))
-  const allFree = core.length === CORE.length && core.every(n => statusOf(n) === 'free')
-  const needLook = core.filter(n => statusOf(n) === 'check')
+  // Gmail can only be checked inside Google's sign-up form, so it is checked when the account is made (the kit's step 1)
+  const checkable = core.filter(n => n.id !== 'gmail')
+  const allFree = checkable.length === CORE.length - 1 && checkable.every(n => statusOf(n) === 'free')
+  const needLook = checkable.filter(n => statusOf(n) === 'check')
+  const LOOK_TIP = { instagram: 'Opens this name\'s Instagram profile, no typing. Logged in: "Sorry, this page isn\'t available" means it is free.',
+    facebook: 'Opens this name\'s Facebook address, no typing. Logged in: "This content isn\'t available" means it is free.' }
   const makeKit = async () => { const x = await call('kit', '/brand/kit', { name, handle: pick.handle, project: project || null, website: domain ? `https://${domain}` : '' }, 300000); if (x && alive.current) { setKit(x); setNote('') } }
   const doBuy = async () => {
     const x = await call('buy', '/brand/buy', { domain: buy.domain, amount: buy.price, useBilling: !!reg.useBilling, autoRenew: !!reg.autoRenew, remember: !!reg.remember, registrant: reg }, 240000)
@@ -1305,13 +1309,14 @@ function BrandDialog({ ctx, open, initialName, project, onClose, onSaved }) {
   const netRow = n => jsxs('div', { className: 'flex flex-wrap items-center gap-2', children: [
     jsx('input', { type: 'checkbox', checked: !!secured[n.id], disabled: n.status === 'invalid', onChange: e => setSecured(x => ({ ...x, [n.id]: e.target.checked })), 'aria-label': `I secured ${n.label}` }),
     jsx('span', { className: 'w-28 font-medium', children: n.label }),
-    chip(statusOf(n)),
-    n.status === 'check' ? jsxs('span', { className: 'flex items-center gap-1', children: [
-      jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => open_(n.url), children: n.id === 'gmail' ? 'Look (sign-up page)' : 'Look' }),
+    n.id === 'gmail' && n.status !== 'invalid' ? jsx('span', { className: 'text-(--ui-text-secondary)', children: 'Checked when you make it (Google only says inside its sign-up form): step 1 of the kit. If it is taken, Google offers a close version.' }) : chip(statusOf(n)),
+    n.status === 'check' && n.id !== 'gmail' ? jsxs('span', { className: 'flex items-center gap-1', children: [
+      jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => open_(n.url), title: LOOK_TIP[n.id] || 'Opens the profile address for this name', children: 'Look' }),
       jsx(Button, { size: 'sm', variant: seen[n.id] === 'free' ? 'default' : 'ghost', onClick: () => setSeen(x => ({ ...x, [n.id]: 'free' })), children: 'Free' }),
       jsx(Button, { size: 'sm', variant: seen[n.id] === 'taken' ? 'default' : 'ghost', onClick: () => setSeen(x => ({ ...x, [n.id]: 'taken' })), children: 'Taken' })] }) : null,
     n.status !== 'check' && n.status !== 'invalid' ? jsx('a', { href: n.url, onClick: e => { e.preventDefault(); open_(n.url) }, className: 'underline', children: 'profile' }) : null,
-    n.note ? jsx('span', { className: 'w-full pl-6 text-(--ui-text-tertiary)', children: n.note }) : null] }, n.id)
+    (LOOK_TIP[n.id] && n.status === 'check') ? jsx('span', { className: 'w-full pl-6 text-(--ui-text-tertiary)', children: LOOK_TIP[n.id] })
+      : n.note && n.id !== 'gmail' ? jsx('span', { className: 'w-full pl-6 text-(--ui-text-tertiary)', children: n.note }) : null] }, n.id)
   const kv = (label, value, what) => value ? jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
     jsx('span', { className: 'w-24 text-(--ui-text-tertiary)', children: label }), jsx('span', { className: 'min-w-0 flex-1 break-words', children: value }),
     jsx(Button, { size: 'sm', variant: 'ghost', onClick: () => copy(value, what || label.toLowerCase()), children: 'Copy' })] }) : null
@@ -1325,7 +1330,7 @@ function BrandDialog({ ctx, open, initialName, project, onClose, onSaved }) {
   return jsx(Dialog, { open, onOpenChange: o => { if (!o && !busy) onClose() }, children:
     jsxs(DialogContent, { style: { maxWidth: '54rem', maxHeight: '90vh', overflowY: 'auto' }, children: [
       jsxs(DialogHeader, { children: [jsx(DialogTitle, { children: 'Brand name: domains and social usernames' }),
-        jsx(DialogDescription, { children: 'Find a name that is free on Gmail, YouTube, Facebook, Instagram and TikTok (and the domain), then sign up with everything ready to paste. Studio checks and prepares; you make the accounts (they need your codes).' })] }),
+        jsx(DialogDescription, { children: 'Find a name that is free on YouTube, Facebook, Instagram and TikTok (and the domain), then sign up everywhere, Gmail first, with everything ready to paste. Studio checks and prepares; you make the accounts (they need your codes).' })] }),
       jsxs('div', { className: 'grid gap-2 text-xs', children: [
         jsxs('form', { className: 'flex flex-wrap gap-1.5', onSubmit: e => { e.preventDefault(); if (name.trim()) check() }, children: [
           jsx(Input, { value: name, onChange: e => setName(e.target.value), placeholder: 'Brand name, e.g. Gulf Coast Plumbing', 'aria-label': 'Brand name', className: 'min-w-56 flex-1' }),
@@ -1360,7 +1365,7 @@ function BrandDialog({ ctx, open, initialName, project, onClose, onSaved }) {
         pick ? jsxs('div', { className: 'grid gap-1.5 rounded-lg p-2', style: line, children: [
           jsxs('div', { className: 'flex flex-wrap items-center justify-between gap-2', children: [jsx('span', { className: 'font-semibold', children: `@${pick.handle}` }),
             jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: recheck, children: busy === 'recheck' ? 'Checking…' : 'Check again' })] }),
-          allFree ? jsx('div', { className: 'rounded-md p-2 font-medium', style: { background: `${DOT_C.ok}1a`, border: `1px solid ${DOT_C.ok}66` }, children: `@${pick.handle} is free on Gmail, YouTube, Facebook, Instagram and TikTok.` })
+          allFree ? jsx('div', { className: 'rounded-md p-2 font-medium', style: { background: `${DOT_C.ok}1a`, border: `1px solid ${DOT_C.ok}66` }, children: `@${pick.handle} is free on YouTube, Facebook, Instagram and TikTok. Gmail is checked as you make it (kit step 1).` })
             : jsx('span', { className: 'text-(--ui-text-secondary)', children: needLook.length ? `Look at ${needLook.map(n => n.label).join(', ')} and press Free or Taken to confirm the name everywhere.` : 'This name is taken or not allowed somewhere: pick another row, or go ahead with the ones that are free.' }),
           ...core.map(netRow),
           jsx('button', { type: 'button', className: 'text-left underline', onClick: () => setMore(x => !x), children: more ? 'Hide the other networks' : `Other networks (${others.length})` }),
@@ -1840,7 +1845,9 @@ function NewSiteDialog({ ctx, agent, open, onClose, onMade }) {
     jsxs(DialogContent, { style: { maxWidth: '40rem', maxHeight: '90vh', overflowY: 'auto' }, children: [
       jsxs(DialogHeader, { children: [
         jsx(DialogTitle, { children: 'New site' }),
-        jsx(DialogDescription, { children: `Step ${step + 1} of ${NS_STEPS.length}: ${NS_STEPS[step]}` })
+        jsx(DialogDescription, { children: `Step ${step + 1} of ${NS_STEPS.length}: ${NS_STEPS[step]}` }),
+        jsxs('div', { className: 'flex flex-wrap items-center gap-2 pt-1 text-xs', children: [jsx(Button, { size: 'sm', variant: 'outline', type: 'button', onClick: () => setBrandOpen(true), children: '🔎 Check a name: domain and social usernames…' }),
+          a.social ? jsx('span', { className: 'text-(--ui-text-secondary)', children: `Saved for this site: ${Object.keys(a.social).join(', ')}` }) : null] })
       ] }),
       jsx('ol', { className: 'flex flex-wrap gap-1 text-[11px]', 'aria-label': 'Wizard steps', children: NS_STEPS.map((s, i) => jsx('li', {
         className: 'rounded-full px-2 py-0.5', style: { background: i === step ? '#6d28d9' : 'rgba(128,128,128,.15)', color: i === step ? '#fff' : undefined },
@@ -3348,8 +3355,8 @@ function VisitsPanel({ ctx, pid, disabled, onClose }) {
       jsx('span', { className: 'text-xs font-semibold', children: 'Monthly report' }),
       jsx('span', { className: 'text-(--ui-text-secondary)', children: 'One page for the client: visitors, calls and forms, Google clicks, speed, work done, reviews and posts. Studio writes it on the 1st and sends it to your Telegram; sending it to the client is your choice.' }),
       jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [
-        ...(d.reports || []).map(m => jsx(Button, { size: 'sm', variant: rep?.month === m ? 'default' : 'ghost', disabled: off, onClick: () => open(m), children: monthName(m) }, m)),
-        jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: draft, children: busy === 'draft' ? `Writing ${monthName(d.lastMonth)}…` : `${(d.reports || []).includes(d.lastMonth) ? 'Write again' : 'Write now'}: ${monthName(d.lastMonth)}` })] }),
+        ...(d.reports || []).map(m => jsx(Button, { size: 'sm', variant: rep?.month === m ? 'default' : 'ghost', disabled: !!busy, onClick: () => open(m), children: monthName(m) }, m)),
+        jsx(Button, { size: 'sm', variant: 'ghost', disabled: !!busy, onClick: draft, children: busy === 'draft' ? `Writing ${monthName(d.lastMonth)}…` : `${(d.reports || []).includes(d.lastMonth) ? 'Write again' : 'Write now'}: ${monthName(d.lastMonth)}` })] }),
       rep ? jsxs('div', { className: 'grid gap-1.5 rounded-md p-2', style: soft, children: [
         jsxs('div', { className: 'flex items-center justify-between gap-2', children: [
           jsx('span', { className: 'font-medium', children: monthName(rep.month) }),
@@ -3990,8 +3997,10 @@ function NextCard({ ctx, pid, s, busy, act }) {
     }
     case 'google': {
       const left = (n.sitemap?.length || 0) + (n.gbp === 'differs' ? 1 : 0)
-      title = left ? `The site is healthy. ${nplural(left, 'Google step', 'Google steps')} left` : 'The site is healthy. Google noticed something'
+      const waitingOnly = !left && (n.googleNotes || []).every(t => /not in google yet|not indexed|still adding/i.test(t))
+      title = left ? `The site is healthy. ${nplural(left, 'Google step', 'Google steps')} left` : waitingOnly ? 'The site is healthy. Google is still adding its pages' : 'The site is healthy. Google noticed something'
       detail = left ? 'These change things in your Google accounts or ask the editor, so each one waits for your press.'
+        : waitingOnly ? 'Nothing to do: Google adds a new site\'s pages over days to weeks. Studio reads Search Console every week and this clears by itself.'
         : 'From the weekly Google read. Search Console has the details and what to do.'
       // everything else the editor can do joins here too (any section's fixes, Search Console's suggestions)
       const evg = evOf(n.everything)
@@ -4005,6 +4014,7 @@ function NextCard({ ctx, pid, s, busy, act }) {
         n.gbp === 'differs' ? jsxs('div', { className: 'flex flex-wrap items-center justify-between gap-2', children: [
           jsx('span', { children: 'The site does not match the Business Profile' }),
           jsx('div', { className: 'flex gap-1.5', children: [btn('Fix with the editor…', () => act.ask(n.gbpFix.ask)), btn('Details', act.gbp, { ghost: true })] })] }) : null,
+        n.gbp === 'rechecking' ? jsx('span', { className: 'text-(--ui-text-secondary)', children: 'Business Profile: the site changed since Studio last compared it, so it is reading it again (no fix is offered from the old read).' }) : null,
         list(n.googleNotes, true),
         ...(evg ? [sub('Fix everything covers:'), ...evList(evg)] : []), staleList(n.everything), ...notes] })
       break
@@ -4129,6 +4139,49 @@ function Welcome({ ctx, onNew, onAdd }) {
   ] }) })
 }
 
+// Manage a site in Studio's list: rename it (Studio and its reports only), remove it (nothing is deleted: re-adding the
+// same folder brings back its history and connections), and bring back a removed site.
+function ManageSiteDialog({ ctx, open, pid, name, onClose, onChanged }) {
+  const [newName, setNewName] = useState('')
+  const [confirmRm, setConfirmRm] = useState(false)
+  const [removed, setRemoved] = useState([])
+  const [busy, setBusy] = useState('')
+  const [err, setErr] = useState('')
+  const alive = useRef(true)
+  useEffect(() => () => { alive.current = false }, [])
+  useEffect(() => { if (open) { setNewName(name || ''); setConfirmRm(false); setErr('')
+    ctx.rest('/projects/removed').then(r => { if (alive.current) setRemoved(r?.projects || []) }).catch(() => {}) } }, [open, pid])
+  const post = async (key, path, body, after) => {
+    setBusy(key); setErr('')
+    try { const r = await ctx.rest(path, { method: 'POST', body, timeoutMs: 60000 }); if (alive.current) await after(r) }
+    catch (e) { if (alive.current) setErr(errText(e)) } finally { if (alive.current) setBusy('') }
+  }
+  const off = !!busy
+  return jsx(Dialog, { open, onOpenChange: o => { if (!o && !busy) onClose() }, children:
+    jsxs(DialogContent, { style: { maxWidth: '32rem' }, children: [
+      jsxs(DialogHeader, { children: [jsx(DialogTitle, { children: 'Manage site' }), jsx(DialogDescription, { children: name })] }),
+      jsxs('div', { className: 'grid gap-3 text-xs', children: [
+        err ? jsx('p', { className: 'text-destructive', role: 'alert', children: err }) : null,
+        jsxs('div', { className: 'grid gap-1.5', children: [
+          jsx('span', { className: 'font-semibold', children: 'Name' }),
+          jsx('span', { className: 'text-(--ui-text-secondary)', children: 'The name Studio shows and uses in client reports. Nothing on the website changes.' }),
+          jsxs('form', { className: 'flex gap-1.5', onSubmit: e => { e.preventDefault(); if (newName.trim() && newName.trim() !== name) post('rename', '/projects/rename', { project: pid, name: newName.trim() }, async () => { await onChanged(pid); onClose() }) }, children: [
+            jsx(Input, { value: newName, onChange: e => setNewName(e.target.value), maxLength: 60, 'aria-label': 'Site name', className: 'flex-1' }),
+            jsx(Button, { size: 'sm', type: 'submit', disabled: off || !newName.trim() || newName.trim() === name, children: busy === 'rename' ? 'Saving…' : 'Rename' })] })] }),
+        jsxs('div', { className: 'grid gap-1.5', children: [
+          jsx('span', { className: 'font-semibold', children: 'Remove from Site Studio' }),
+          jsx('span', { className: 'text-(--ui-text-secondary)', children: 'Takes it off the list. Nothing is deleted: the site\'s folder, its history, checks and connections (GitHub, Vercel, Google, social) stay on this PC. Adding the same folder again, or Restore below, brings it all back. The live website is not touched.' }),
+          confirmRm ? jsxs('div', { className: 'flex flex-wrap items-center gap-1.5', children: [jsx('span', { children: `Remove "${name}" from the list?` }),
+            jsx(Button, { size: 'sm', disabled: off, onClick: () => post('remove', '/projects/remove', { project: pid, confirm: true }, async () => { await onChanged(null); onClose() }), children: busy === 'remove' ? 'Removing…' : 'Yes, remove it' }),
+            jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: () => setConfirmRm(false), children: 'Cancel' })] })
+            : jsx('div', { children: jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: () => setConfirmRm(true), children: 'Remove…' }) })] }),
+        removed.length ? jsxs('div', { className: 'grid gap-1', children: [
+          jsx('span', { className: 'font-semibold', children: 'Removed sites' }),
+          ...removed.map(x => jsxs('div', { className: 'flex flex-wrap items-center justify-between gap-2', children: [
+            jsx('span', { className: 'min-w-0 break-all', children: `${x.name} (${x.path})` }),
+            jsx(Button, { size: 'sm', variant: 'ghost', disabled: off, onClick: () => post('restore', '/projects/restore', { id: x.id }, async r => { await onChanged(r.id); onClose() }), children: 'Restore' })] }, x.id))] }) : null] })] }) })
+}
+
 function StudioPage({ ctx }) {
   const gateway = useValue(host.state.gateway)
   const queryClient = useQueryClient()
@@ -4167,6 +4220,7 @@ function StudioPage({ ctx }) {
   const [gbpOpen, setGbpOpen] = useState(false)
   const [visitsOpen, setVisitsOpen] = useState(false)
   const [socialOpen, setSocialOpen] = useState(false)
+  const [manageOpen, setManageOpen] = useState(false)
   const [copyUrl, setCopyUrl] = useState(null) // the rebuilt copy, shown in the preview instead of the site
   useEffect(() => { setCopyUrl(null) }, [pid])
   const lastActive = useRef(null)
@@ -4421,6 +4475,7 @@ function StudioPage({ ctx }) {
             style: { width: 7, height: 7, borderRadius: 4, background: NEXT_WARN, display: 'inline-block' } })] })
         : p.name }, p.id)) })
     ] }),
+    pid ? jsx(Button, { size: 'sm', variant: 'ghost', title: 'Rename this site or remove it from Studio\'s list', 'aria-label': 'Manage site', onClick: () => setManageOpen(true), children: jsx(Codicon, { name: 'gear' }) }) : null,
     jsx(Button, { size: 'sm', variant: 'ghost', title: 'Make a new client site from the site starter', onClick: () => setNewOpen(true), children: '✦ New site' }),
     jsx(Button, { size: 'sm', variant: 'ghost', title: 'Add another site to Site Studio', onClick: () => setAddOpen(true), children: '+ Add site' }),
     jsxs(Select, { value: page, onValueChange: v => { setPage(v); setPicks([]); setPicking(false) }, children: [
@@ -4439,6 +4494,10 @@ function StudioPage({ ctx }) {
       children: [jsx(Codicon, { name: 'question' }), ` Owner questions${s.questions.open || s.questions.drafts || s.questions.demo ? ` (${[s.questions.open, s.questions.drafts ? `${s.questions.drafts} to check` : '', s.questions.demo ? `${s.questions.demo} demo picture${s.questions.demo === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ')})` : ''}`] }) : null,
     s && !s.remote ? jsxs(Button, { size: 'sm', variant: launchOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setHealthOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setLaunchOpen(o => !o) },
       title: 'Everything the site needs before it goes live', children: [jsx(Codicon, { name: 'rocket' }), ' Launch checklist'] }) : null,
+    s && ['changes', 'ahead', 'stale'].includes(s.next?.stage) ? jsxs(Button, { size: 'sm', onClick: () => nextAct.confirm('publishlive'),
+      title: 'Changes saved on this PC are not on the live site yet. One press saves, builds a private preview, checks it and puts it live.',
+      style: { background: 'rgba(229,140,40,.18)', border: '1px solid rgba(229,140,40,.6)' },
+      children: [jsx('span', { style: { color: '#e58c28' }, children: '●' }), s.next.stage === 'changes' ? ` ${s.next.files} change${s.next.files === 1 ? '' : 's'} not live: Publish…` : ` ${s.next.ahead || ''} not live yet: Publish…`] }) : null,
     s ? jsxs(Button, { size: 'sm', variant: healthOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setHealthOpen(o => !o) },
       title: 'How the live site is doing: up, secure, links, speed, publishing, form, Google search', children: [jsx(Codicon, { name: 'pulse' }), ' Site health'] }) : null,
     s ? jsxs(Button, { size: 'sm', variant: gscOpen ? 'default' : 'ghost', onClick: () => { setRemixOpen(false); setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGbpOpen(false); setVisitsOpen(false); setSocialOpen(false); setGscOpen(o => !o) },
@@ -4617,6 +4676,14 @@ function StudioPage({ ctx }) {
       setQuestionsOpen(false); setLaunchOpen(false); setHealthOpen(false); setGscOpen(false); setVisitsOpen(false); setSocialOpen(false); setGbpOpen(false); setRemixOpen(true)
       host.notify({ kind: 'info', message: `New site ready: ${info.questions} owner question(s) open${info.drafts ? ` and ${info.drafts} drafted text(s) to check` : ''} (see Owner questions). Pick its look in Remix Design.${info.checks && !/all checks pass/.test(info.checks) ? ' Some checks need attention: ' + info.checks : ''}` })
     } }),
+    jsx(ManageSiteDialog, { ctx, open: manageOpen, pid, name: (list.find(x => x.id === pid) || {}).name || pid, onClose: () => setManageOpen(false),
+      onChanged: async next => {
+        const others = list.filter(x => x.id !== pid)
+        await queryClient.invalidateQueries({ queryKey: [ID, 'projects'] })
+        const to = next || (others[0] || {}).id || ''
+        if (to !== pid || next === pid) { setProject(to); ctx.storage.set('project', to); setPage('/'); setPicks([]); setPicking(false); setAttachedRec(null) }
+        if (!next) host.notify({ kind: 'info', message: 'Removed from Site Studio. Its folder and connections stay on this PC: Manage site → Restore, or + Add site with the same folder, brings it back.' })
+      } }),
     jsx(AddSiteDialog, { ctx, open: addOpen, onClose: () => setAddOpen(false), onAdded: async r => {
       setAddOpen(false)
       await queryClient.invalidateQueries({ queryKey: [ID, 'projects'] })
