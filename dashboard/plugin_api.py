@@ -12050,16 +12050,13 @@ _META_LOGIN_LOCK = threading.Lock()
 
 
 def _save_secret(name: str, value: str) -> None:
-    """Saves one of Site Studio's keys into Hermes (the profile's key store) and makes this process see it now."""
+    """Saves one of Site Studio's keys into Hermes (the profile's key store). Hermes' own save makes it readable at once for
+    this profile only; never reload the whole .env here: its other keys would land in the environment every profile shares."""
     try:
-        from hermes_cli.config import reload_env, save_env_value_secure
+        from hermes_cli.config import save_env_value_secure
     except ImportError:
         raise HTTPException(409, "This Hermes cannot save keys for plugins: paste it in Desktop → Plugins → Site Studio instead.") from None
     save_env_value_secure(name, value)
-    try:
-        reload_env()
-    except Exception:  # noqa: BLE001
-        pass
     try:
         from agent.secret_scope import refresh_installed_secret_scope
         refresh_installed_secret_scope(HOME)

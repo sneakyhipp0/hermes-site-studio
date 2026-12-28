@@ -95,13 +95,41 @@ def test_keys_never_follow_a_redirect(api, servers, monkeypatch):
 
 
 def test_meta_keys_come_only_from_hermes_scope(api, monkeypatch):
-    assert "load_env" not in SRC.read_text(encoding="utf-8").replace("reload_env", "")
+    assert "load_env" not in SRC.read_text(encoding="utf-8")
     monkeypatch.setattr(api, "_secret", lambda n: "v-" + n)
     assert api._meta_secret("X") == "v-X"
     got = []
     ctx = api.contextvars.ContextVar("scope"); ctx.set("keys")
     t = api._thread(lambda: got.append(ctx.get(None))); t.start(); t.join()
     assert got == ["keys"]                           # what the Meta login's thread relies on
+
+
+@pytest.mark.parametrize("routed", [True, False])
+def test_saving_a_key_shares_nothing_else(api, monkeypatch, tmp_path, routed):
+    """A save writes the profile's .env and is readable at once, but no other line of that .env may reach the
+    environment all profiles share; for a routed profile the saved key may not either."""
+    from agent.secret_scope import reset_secret_scope, set_secret_scope
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    launch = tmp_path / "launch"; launch.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(launch if routed else api.HOME))
+    env = api.HOME / ".env"
+    env.write_text("SS_TEST_OTHER_KEY=other\n", encoding="utf-8")
+    name = "SITE_STUDIO_META_APP_ID"
+    for k in (name, "SS_TEST_OTHER_KEY"):
+        monkeypatch.setenv(k, "x"); monkeypatch.delenv(k)          # so both are put back afterwards
+    home = set_hermes_home_override(str(api.HOME))
+    scope = set_secret_scope({"SS_TEST_OTHER_KEY": "other"}, profile_home=str(api.HOME))
+    try:
+        api._save_secret(name, "12345")
+        assert api._meta_secret(name) == "12345"
+        api._save_secret(name, "67890")                            # and a changed key replaces the old one
+        assert api._meta_secret(name) == "67890"
+    finally:
+        reset_secret_scope(scope); reset_hermes_home_override(home)
+    assert "67890" in env.read_text(encoding="utf-8") and "SS_TEST_OTHER_KEY=other" in env.read_text(encoding="utf-8")
+    assert "SS_TEST_OTHER_KEY" not in os.environ
+    assert not routed or name not in os.environ
+    assert not (launch / ".env").exists()
 
 
 def test_starter_is_the_checked_commit(api):
